@@ -1,0 +1,88 @@
+/* Slide styles. All sizes use --u (1% of the smaller screen side) so slides scale to any display. */
+.slide{--u:1vmin;--p:#2563eb;--a:#f59e0b;position:absolute;inset:0;overflow:hidden;display:flex;align-items:center;justify-content:center;
+  font-family:Inter,"Segoe UI",system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;color:#fff;background:#0b1220;line-height:1.2}
+.slide *{box-sizing:border-box}
+
+/* themes */
+.theme-brand{background:linear-gradient(135deg,var(--p) 0%,#0b1220 135%)}
+.theme-midnight{background:linear-gradient(135deg,#0f172a,#1e293b 60%,#312e81)}
+.theme-sunset{background:linear-gradient(135deg,#f97316,#db2777 55%,#6d28d9)}
+.theme-forest{background:linear-gradient(135deg,#065f46,#0f766e 55%,#1e3a8a)}
+.theme-light{background:linear-gradient(135deg,#f8fafc,#e2e8f0);color:#0f172a}
+.theme-mono{background:#111;color:#fff}
+
+.deco{position:absolute;border-radius:50%;background:rgba(255,255,255,.08);pointer-events:none}
+.d1{width:calc(var(--u)*70);height:calc(var(--u)*70);right:calc(var(--u)*-18);top:calc(var(--u)*-26)}
+.d2{width:calc(var(--u)*46);height:calc(var(--u)*46);left:calc(var(--u)*-14);bottom:calc(var(--u)*-22);background:rgba(255,255,255,.05)}
+.theme-light .deco{background:rgba(15,23,42,.05)}
+
+/* announcement */
+.a-inner{position:relative;z-index:2;width:100%;height:100%;padding:calc(var(--u)*9) calc(var(--u)*11);display:flex;align-items:center;justify-content:center}
+.a-text{max-width:100%}
+.layout-center .a-text{text-align:center}
+.layout-center .a-inner{padding-left:calc(var(--u)*14);padding-right:calc(var(--u)*14)}
+.layout-left .a-inner{justify-content:flex-start}
+.layout-left .a-text{max-width:70%}
+.a-kicker{display:inline-block;background:var(--a);color:#111;font-weight:800;text-transform:uppercase;letter-spacing:.12em;
+  font-size:calc(var(--u)*2.4);padding:calc(var(--u)*1) calc(var(--u)*2.4);border-radius:999px;margin-bottom:calc(var(--u)*3)}
+.slide h1{margin:0;font-size:calc(var(--u)*9.5);font-weight:800;letter-spacing:-.025em;line-height:1.04}
+.slide p{margin:calc(var(--u)*3.2) 0 0;font-size:calc(var(--u)*3.8);line-height:1.35;opacity:.92;white-space:pre-line}
+.layout-split .a-inner{gap:calc(var(--u)*8);justify-content:space-between}
+.layout-split .a-text{flex:1 1 52%}
+.layout-split h1{font-size:calc(var(--u)*8.5)}
+.a-photo{flex:1 1 42%;align-self:stretch;margin:calc(var(--u)*-1) 0;border-radius:calc(var(--u)*3);background-size:cover;background-position:center;box-shadow:0 calc(var(--u)*2) calc(var(--u)*6) rgba(0,0,0,.35)}
+.a-photo-empty{background:rgba(255,255,255,.1)}
+.a-bgphoto{position:absolute;inset:0;background-size:cover;background-position:center;z-index:0}
+.a-bgphoto::after{content:"";position:absolute;inset:0;background:linear-gradient(135deg,rgba(0,0,0,.72),rgba(0,0,0,.35))}
+.portrait.layout-split .a-inner{flex-direction:column;justify-content:center}
+.portrait.layout-split .a-photo{flex:0 0 38%;align-self:stretch;margin:0}
+.portrait .slide h1,.portrait.slide h1{font-size:calc(var(--u)*11)}
+.portrait.layout-left .a-text{max-width:100%}
+.brandmark{position:absolute;left:calc(var(--u)*5);bottom:calc(var(--u)*4);z-index:3;font-weight:700;font-size:calc(var(--u)*2.6);opacity:.85;display:flex;align-items:center}
+.brandmark img{height:calc(var(--u)*6);max-width:calc(var(--u)*30);object-fit:contain}
+
+/* image / video */
+.s-image,.s-video{background:#000}
+.i-blur{position:absolute;inset:-5%;background-size:cover;background-position:center;filter:blur(calc(var(--u)*3)) brightness(.55)}
+.i-img{position:relative;width:100%;height:100%;z-index:1}
+.i-caption{position:absolute;z-index:2;left:0;right:0;bottom:0;padding:calc(var(--u)*5) calc(var(--u)*6);font-size:calc(var(--u)*4);font-weight:700;
+  background:linear-gradient(transparent,rgba(0,0,0,.75))}
+.v-el{width:100%;height:100%;object-fit:cover}
+
+/* clock */
+.c-wrap{position:relative;z-index:2;text-align:center}
+.c-time{font-size:calc(var(--u)*26);font-weight:800;letter-spacing:-.04em;line-height:1}
+.c-date{font-size:calc(var(--u)*5.4);font-weight:500;margin-top:calc(var(--u)*2);opacity:.9}
+.c-prop{margin-top:calc(var(--u)*6);font-size:calc(var(--u)*3);letter-spacing:.2em;text-transform:uppercase;opacity:.6}
+
+/* weather */
+.w-wrap{position:relative;z-index:2;width:100%;height:100%;padding:calc(var(--u)*8) calc(var(--u)*10);display:flex;align-items:center;justify-content:space-between;gap:calc(var(--u)*6)}
+.w-main{flex:1 1 50%}
+.w-loc{font-size:calc(var(--u)*3.6);font-weight:600;opacity:.9;margin-bottom:calc(var(--u)*2)}
+.w-now{display:flex;align-items:center;gap:calc(var(--u)*3)}
+.w-icon{font-size:calc(var(--u)*20);line-height:1}
+.w-temp{font-size:calc(var(--u)*22);font-weight:800;letter-spacing:-.05em;line-height:1}
+.w-temp small{font-size:.35em;font-weight:600;letter-spacing:0;vertical-align:top;margin-left:.1em}
+.w-cond{font-size:calc(var(--u)*6);font-weight:700;margin-top:calc(var(--u)*1)}
+.w-meta{display:flex;flex-wrap:wrap;gap:calc(var(--u)*1.5) calc(var(--u)*3.5);margin-top:calc(var(--u)*3);font-size:calc(var(--u)*3);opacity:.85}
+.w-days{flex:0 0 auto;display:flex;flex-direction:column;gap:calc(var(--u)*1.6);min-width:calc(var(--u)*38)}
+.w-day{display:grid;grid-template-columns:calc(var(--u)*11) calc(var(--u)*7) 1fr;align-items:center;gap:calc(var(--u)*1.5);
+  background:rgba(255,255,255,.12);border-radius:calc(var(--u)*2);padding:calc(var(--u)*1.7) calc(var(--u)*2.6);font-size:calc(var(--u)*3.2);backdrop-filter:blur(6px)}
+.w-day i{font-style:normal;font-size:calc(var(--u)*4.4)}
+.w-day span{text-align:right;font-weight:700}
+.w-day em{font-style:normal;opacity:.6;font-weight:500}
+.portrait .w-wrap{flex-direction:column;justify-content:center;align-items:stretch}
+.portrait .w-days{min-width:0}
+.portrait .w-icon{font-size:calc(var(--u)*26)}
+.portrait .w-temp{font-size:calc(var(--u)*28)}
+
+/* holiday greeting */
+.h-wrap{position:relative;z-index:2;text-align:center;padding:0 calc(var(--u)*8)}
+.h-emoji{font-size:calc(var(--u)*26);line-height:1;animation:bob 3.5s ease-in-out infinite}
+.s-holiday h1{margin-top:calc(var(--u)*3);font-size:calc(var(--u)*11)}
+@keyframes bob{50%{transform:translateY(calc(var(--u)*-2.5)) scale(1.04)}}
+
+/* falling emoji */
+.particles{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:30}
+.particles span{position:absolute;top:-10%;opacity:.7;animation:fall linear infinite}
+@keyframes fall{from{transform:translateY(-10vh) rotate(0)}to{transform:translateY(115vh) rotate(360deg)}}

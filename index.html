@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signage</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;color:#fff;
+    font-family:Inter,"Segoe UI",system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;
+    background:linear-gradient(135deg,#0f172a,#1e293b 55%,#312e81)}
+  .wrap{max-width:720px;width:100%;text-align:center}
+  h1{font-size:clamp(36px,7vw,60px);margin:0 0 8px;letter-spacing:-.03em}
+  p{color:#cbd5e1;font-size:18px;margin:0 0 36px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px}
+  a{display:block;text-decoration:none;color:inherit;padding:28px 22px;border-radius:18px;background:rgba(255,255,255,.08);
+    border:1px solid rgba(255,255,255,.15);transition:transform .15s,background .15s}
+  a:hover{transform:translateY(-3px);background:rgba(255,255,255,.14)}
+  .ic{font-size:44px}b{display:block;font-size:20px;margin:8px 0 4px}span{color:#94a3b8;font-size:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>📺 Signage</h1>
+  <p>Digital displays for your properties and offices.</p>
+  <div class="cards">
+    <a href="admin/"><div class="ic">🛠️</div><b>Dashboard</b><span>Sign in to manage slides, banners and screens</span></a>
+    <a href="player/"><div class="ic">📡</div><b>Display player</b><span>Open this on a TV or screen and enter a pairing code</span></a>
+  </div>
+</div>
+</body>
+</html>

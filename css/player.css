@@ -1,0 +1,46 @@
+html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none;
+  font-family:Inter,"Segoe UI",system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif}
+#stage{position:absolute;left:0;right:0;top:0;bottom:0;overflow:hidden}
+.layer{position:absolute;inset:0;opacity:0;transition:opacity .8s ease}
+.layer.on{opacity:1}
+
+/* banners */
+.bar{position:absolute;left:0;right:0;z-index:20;height:7.5vmin;display:flex;align-items:center;overflow:hidden;color:#fff;font-weight:700;
+  font-size:3.4vmin;box-shadow:0 0 2vmin rgba(0,0,0,.35)}
+.bar.top{top:0}.bar.bottom{bottom:0}
+.bar[hidden]{display:none}
+.bar .ico{flex:0 0 auto;padding:0 2.2vmin;font-size:3.8vmin}
+.bar .txt{flex:1;overflow:hidden;white-space:nowrap}
+.bar .txt span{display:inline-block;padding-right:6vmin}
+.bar .txt.scroll span{animation:marquee var(--dur,20s) linear infinite}
+.bar.info{background:#1d4ed8}.bar.success{background:#15803d}
+.bar.warning{background:#f59e0b;color:#1c1917}.bar.urgent{background:#dc2626;animation:pulse 1.6s ease-in-out infinite}
+@keyframes marquee{from{transform:translateX(100vw)}to{transform:translateX(-100%)}}
+@keyframes pulse{50%{filter:brightness(1.25)}}
+
+/* emergency takeover */
+#emergency{position:absolute;inset:0;z-index:50;background:#b91c1c;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  text-align:center;padding:6vmin;animation:flash 2s ease-in-out infinite}
+#emergency[hidden]{display:none}
+#emergency .e-ico{font-size:22vmin;line-height:1}
+#emergency .e-title{font-size:5vmin;letter-spacing:.3em;text-transform:uppercase;font-weight:800;margin-top:2vmin;opacity:.9}
+#emergency .e-text{font-size:9vmin;font-weight:800;line-height:1.1;margin-top:3vmin;max-width:90%}
+@keyframes flash{50%{background:#7f1d1d}}
+
+#offline{position:absolute;right:1.5vmin;bottom:1.5vmin;z-index:60;background:rgba(0,0,0,.6);color:#fff;font-size:1.8vmin;padding:.6vmin 1.4vmin;border-radius:99px;font-family:inherit}
+#offline[hidden]{display:none}
+
+/* pairing */
+#pair{position:absolute;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;cursor:default;
+  background:linear-gradient(135deg,#0f172a,#1e293b 60%,#312e81);color:#fff}
+#pair[hidden]{display:none}
+.pair-card{text-align:center;max-width:90vw;width:70vmin}
+.pair-logo{font-size:12vmin}
+.pair-card h1{font-size:6vmin;margin:1vmin 0}
+.pair-card p{font-size:2.6vmin;opacity:.8;line-height:1.4;margin:0 0 4vmin}
+#pair-form{display:flex;gap:1.6vmin}
+#pair-code{flex:1;min-width:0;font:inherit;font-size:5vmin;text-transform:uppercase;letter-spacing:.3em;text-align:center;padding:1.6vmin;
+  border-radius:1.6vmin;border:.3vmin solid rgba(255,255,255,.3);background:rgba(255,255,255,.08);color:#fff;outline:none}
+#pair-code:focus{border-color:#fff}
+#pair-form button{font:inherit;font-size:3vmin;font-weight:700;padding:0 4vmin;border:0;border-radius:1.6vmin;background:#fff;color:#111;cursor:pointer}
+#pair-msg{margin-top:3vmin;font-size:2.6vmin;min-height:3.5vmin;color:#fca5a5}

@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Signage Player</title>
+<link rel="stylesheet" href="../css/slides.css">
+<link rel="stylesheet" href="../css/player.css">
+</head>
+<body>
+<div id="bar-top" class="bar top" hidden></div>
+<div id="stage">
+  <div class="layer" id="layer0"></div>
+  <div class="layer" id="layer1"></div>
+</div>
+<div id="bar-bottom" class="bar bottom" hidden></div>
+<div id="emergency" hidden></div>
+<div id="offline" hidden>Offline &mdash; showing saved content</div>
+
+<div id="pair" hidden>
+  <div class="pair-card">
+    <div class="pair-logo">📺</div>
+    <h1>Connect this screen</h1>
+    <p>In the Signage dashboard, open <b>Screens</b>, add a screen, then enter its pairing code here.</p>
+    <form id="pair-form" autocomplete="off">
+      <input id="pair-code" maxlength="12" placeholder="ABC123" autofocus spellcheck="false">
+      <button type="submit">Connect</button>
+    </form>
+    <div id="pair-msg"></div>
+  </div>
+</div>
+
+<script type="module" src="../js/player.js"></script>
+</body>
+</html>

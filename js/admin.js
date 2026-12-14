@@ -1,0 +1,709 @@
+// Web dashboard: accounts, properties, slides, banners, screens, team.
+
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { SUPABASE_URL, SUPABASE_KEY, APP_NAME } from './config.js';
+import { esc, safeTz } from './util.js';
+import { renderSlide, SLIDE_TYPES, THEMES } from './render.js';
+import { geocode } from './weather.js';
+
+const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+const app = document.getElementById('app');
+
+const S = {
+  user: null, profile: null, props: [], roles: {}, pid: null, tab: 'slides',
+  slides: [], banners: [], screens: [], cleanups: [], rid: 0,
+};
+
+const isAdmin = () => !!(S.profile && S.profile.is_admin);
+const prop = () => S.props.find((p) => p.id === S.pid) || null;
+const canManage = () => isAdmin() || S.roles[S.pid] === 'manager';
+const DAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+// ---------- tiny helpers -------------------------------------------------
+function toast(msg, bad) {
+  const t = document.createElement('div');
+  t.className = 'toast' + (bad ? ' err' : '');
+  t.textContent = msg;
+  document.getElementById('toasts').appendChild(t);
+  setTimeout(() => t.remove(), bad ? 6000 : 3000);
+}
+const fail = (e) => { console.error(e); toast((e && e.message) || String(e), true); };
+
+function runCleanups() { S.cleanups.forEach((f) => { try { f(); } catch { /* ignore */ } }); S.cleanups = []; }
+
+function openModal(title, bodyHtml, { wide = false, footer = '' } = {}) {
+  const ov = document.createElement('div');
+  ov.className = 'overlay';
+  ov.innerHTML = `<div class="modal ${wide ? 'wide' : ''}" role="dialog">
+    <header><h3>${esc(title)}</h3><button class="x" data-close>&times;</button></header>
+    <div class="mb">${bodyHtml}</div>${footer ? `<footer>${footer}</footer>` : ''}</div>`;
+  const close = () => { ov._onclose && ov._onclose(); ov.remove(); };
+  ov.addEventListener('mousedown', (e) => { if (e.target === ov) ov._down = true; });
+  ov.addEventListener('click', (e) => { if (e.target === ov && ov._down) close(); ov._down = false; if (e.target.closest('[data-close]')) close(); });
+  document.body.appendChild(ov);
+  return { el: ov, close };
+}
+
+const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '');
+const toLocalInput = (iso) => {
+  if (!iso) return '';
+  const d = new Date(iso); const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+const fromLocalInput = (v) => (v ? new Date(v).toISOString() : null);
+const hhmm = (t) => (t ? String(t).slice(0, 5) : '');
+
+function scheduleSummary(s) {
+  const bits = [];
+  if (s.starts_at || s.ends_at) bits.push(`${fmtDate(s.starts_at) || 'Now'} → ${fmtDate(s.ends_at) || 'No end'}`);
+  if (s.days && s.days.length && s.days.length < 7) bits.push(s.days.map((d) => DAY_NAMES[d]).join(' '));
+  if (s.start_time || s.end_time) bits.push(`${hhmm(s.start_time) || '00:00'}–${hhmm(s.end_time) || '24:00'}`);
+  return bits.length ? bits.join(' · ') : 'Always';
+}
+
+function previewProperty() {
+  return prop() || S.props[0] || { name: 'Your Property', city: 'Your City', brand: { primary: '#2563eb', accent: '#f59e0b' }, timezone: 'America/New_York', settings: { units: 'imperial' } };
+}
+
+async function mountSlide(box, slide) {
+  try {
+    const el = await renderSlide(slide, { property: previewProperty() });
+    box.appendChild(el);
+    S.cleanups.push(el._cleanup);
+    return el;
+  } catch (e) { console.error(e); return null; }
+}
+
+// ---------- auth ---------------------------------------------------------
+function renderAuth(mode = 'in', message = '', error = '') {
+  app.innerHTML = `
+  <div class="auth"><div class="box">
+    <h1>📺 ${esc(APP_NAME)}</h1>
+    <p class="sub">${mode === 'up' ? 'Create your account' : mode === 'reset' ? 'Reset your password' : 'Sign in to manage your displays'}</p>
+    ${error ? `<div class="err">${esc(error)}</div>` : ''}${message ? `<div class="info">${esc(message)}</div>` : ''}
+    <form id="authform">
+      ${mode === 'up' ? '<label class="f"><span class="l">Full name</span><input name="name" required autocomplete="name"></label>' : ''}
+      <label class="f"><span class="l">Email</span><input name="email" type="email" required autocomplete="email"></label>
+      ${mode !== 'reset' ? '<label class="f"><span class="l">Password</span><input name="password" type="password" required minlength="8" autocomplete="' + (mode === 'up' ? 'new-password' : 'current-password') + '"></label>' : ''}
+      <button class="btn primary" style="width:100%" type="submit">${mode === 'up' ? 'Create account' : mode === 'reset' ? 'Send reset link' : 'Sign in'}</button>
+    </form>
+    <div class="sw">
+      ${mode === 'in' ? 'New here? <a data-m="up">Create an account</a> · <a data-m="reset">Forgot password?</a>' : '<a data-m="in">Back to sign in</a>'}
+    </div>
+  </div></div>`;
+  app.querySelectorAll('[data-m]').forEach((a) => (a.onclick = () => renderAuth(a.dataset.m)));
+  document.getElementById('authform').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const email = String(f.get('email')).trim();
+    const btn = e.target.querySelector('button'); btn.disabled = true;
+    try {
+      if (mode === 'in') {
+        const { error } = await sb.auth.signInWithPassword({ email, password: f.get('password') });
+        if (error) throw error;
+      } else if (mode === 'up') {
+        const { data, error } = await sb.auth.signUp({
+          email, password: f.get('password'),
+          options: { data: { full_name: f.get('name') }, emailRedirectTo: location.origin + location.pathname },
+        });
+        if (error) throw error;
+        if (!data.session) return renderAuth('in', 'Account created. Check your email to confirm it, then sign in.');
+      } else {
+        const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+        if (error) throw error;
+        return renderAuth('in', 'If that email has an account, a reset link is on its way.');
+      }
+    } catch (err) { renderAuth(mode, '', err.message); }
+  };
+}
+
+function promptNewPassword() {
+  const m = openModal('Choose a new password',
+    '<label class="f"><span class="l">New password</span><input id="np" type="password" minlength="8"></label>',
+    { footer: '<button class="btn primary" id="npgo">Save password</button>' });
+  m.el.querySelector('#npgo').onclick = async () => {
+    const { error } = await sb.auth.updateUser({ password: m.el.querySelector('#np').value });
+    if (error) return fail(error);
+    toast('Password updated'); m.close();
+  };
+}
+
+// ---------- loading ------------------------------------------------------
+async function loadAll() {
+  const { data: prof, error } = await sb.from('profiles').select('*').eq('id', S.user.id).single();
+  if (error) return fail(error);
+  S.profile = prof;
+  await loadProps();
+  render();
+}
+
+async function loadProps() {
+  const { data, error } = await sb.from('properties').select('*').order('name');
+  if (error) fail(error);
+  S.props = data || [];
+  const { data: m } = await sb.from('property_members').select('property_id,role').eq('user_id', S.user.id);
+  S.roles = Object.fromEntries((m || []).map((x) => [x.property_id, x.role]));
+  const saved = localStorage.getItem('signage.pid');
+  if (!S.pid) S.pid = saved;
+  const valid = S.pid === 'global' ? isAdmin() : S.props.some((p) => p.id === S.pid);
+  if (!valid) S.pid = S.props[0] ? S.props[0].id : (isAdmin() ? 'global' : null);
+}
+
+// ---------- shell --------------------------------------------------------
+function render() {
+  if (!S.user) return renderAuth();
+  runCleanups();
+  const admin = isAdmin();
+  const tabs = [];
+  if (S.pid) {
+    tabs.push(['slides', 'Slides'], ['banners', 'Banners']);
+    if (S.pid !== 'global') {
+      tabs.push(['screens', 'Screens']);
+      if (canManage()) tabs.push(['settings', 'Settings'], ['team', 'Team']);
+    }
+  }
+  if (admin) tabs.push(['users', 'All users']);
+  if (!tabs.some((t) => t[0] === S.tab)) S.tab = tabs[0] ? tabs[0][0] : 'slides';
+
+  const opts = S.props.map((p) => `<option value="${p.id}" ${p.id === S.pid ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+  app.innerHTML = `
+  <header class="top">
+    <span class="logo">📺 ${esc(APP_NAME)}</span>
+    <select id="propsel" title="Property">
+      ${opts}
+      ${admin ? `<option value="global" ${S.pid === 'global' ? 'selected' : ''}>🌐 All properties (global)</option><option value="__new">＋ New property…</option>` : ''}
+      ${!S.props.length && !admin ? '<option>No properties</option>' : ''}
+    </select>
+    <span class="sp"></span>
+    <span class="who">${esc(S.profile.full_name || S.profile.email)}${admin ? ' · <b>Admin</b>' : ''}</span>
+    <button class="btn sm" id="signout">Sign out</button>
+  </header>
+  <nav class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === S.tab ? 'on' : ''}">${l}</button>`).join('')}</nav>
+  <main id="main"></main>`;
+
+  document.getElementById('signout').onclick = () => sb.auth.signOut();
+  document.getElementById('propsel').onchange = (e) => {
+    if (e.target.value === '__new') { e.target.value = S.pid || ''; return newProperty(); }
+    S.pid = e.target.value; localStorage.setItem('signage.pid', S.pid); render();
+  };
+  app.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; render(); }));
+  loadTab();
+}
+
+async function loadTab() {
+  runCleanups();
+  const main = document.getElementById('main');
+  if (!S.pid && S.tab !== 'users') {
+    main.innerHTML = `<div class="empty"><div class="big">🏢</div><b>No properties yet</b><p>${isAdmin()
+      ? 'Create your first property to get started.' : 'An administrator needs to add you to a property before you can post content.'}</p>
+      ${isAdmin() ? '<button class="btn primary" id="firstprop">Create a property</button>' : ''}</div>`;
+    const b = document.getElementById('firstprop'); if (b) b.onclick = newProperty;
+    return;
+  }
+  main.innerHTML = '<div class="loading">Loading…</div>';
+  main.onclick = null; main.onsubmit = null; main.onchange = null;
+  const fn = { slides: tabSlides, banners: tabBanners, screens: tabScreens, settings: tabSettings, team: tabTeam, users: tabUsers }[S.tab];
+  try { await fn(main); } catch (e) { fail(e); }
+}
+
+function delegate(main, handlers) {
+  main.onclick = async (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b || !handlers[b.dataset.act]) return;
+    try { await handlers[b.dataset.act](b.dataset.id, b, e); } catch (err) { fail(err); }
+  };
+}
+
+async function newProperty() {
+  const m = openModal('New property',
+    '<label class="f"><span class="l">Property name</span><input id="npn" placeholder="e.g. Maple Court Apartments"></label>',
+    { footer: '<button class="btn primary" id="npgo">Create</button>' });
+  const go = async () => {
+    const name = m.el.querySelector('#npn').value.trim();
+    if (!name) return;
+    const { data, error } = await sb.from('properties').insert({ name }).select().single();
+    if (error) return fail(error);
+    m.close();
+    S.props.push(data); S.props.sort((a, b) => a.name.localeCompare(b.name));
+    S.pid = data.id; S.tab = 'settings'; localStorage.setItem('signage.pid', S.pid);
+    toast('Property created — set its location and branding.'); render();
+  };
+  m.el.querySelector('#npgo').onclick = go;
+  m.el.querySelector('#npn').onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  m.el.querySelector('#npn').focus();
+}
+
+// ---------- slides -------------------------------------------------------
+async function tabSlides(main) {
+  const rid = ++S.rid;
+  let q = sb.from('slides').select('*').order('sort_order').order('created_at');
+  q = S.pid === 'global' ? q.is('property_id', null) : q.eq('property_id', S.pid);
+  const { data, error } = await q;
+  if (rid !== S.rid) return;
+  if (error) throw error;
+  S.slides = data;
+  const global = S.pid === 'global';
+
+  main.innerHTML = `
+    <div class="bar-row">
+      <div><h2>${global ? 'Global slides' : 'Slides'}</h2>
+        <p class="muted">${global ? 'These play on <b>every</b> property.' : 'Slides rotate in this order on every screen at this property. Global slides from administrators are added automatically.'}</p></div>
+      <button class="btn primary" data-act="new">＋ New slide</button>
+    </div>
+    ${data.length ? '<div class="grid" id="cards"></div>' : `<div class="empty"><div class="big">🖼️</div><b>No slides yet</b><p>Create an announcement, weather, or image slide to get started.</p></div>`}`;
+
+  const grid = document.getElementById('cards');
+  if (grid) {
+    data.forEach((s, i) => {
+      const t = SLIDE_TYPES[s.type] || { label: s.type, icon: '▫️' };
+      const card = document.createElement('div');
+      card.className = 'card' + (s.active ? '' : ' off');
+      card.innerHTML = `
+        <div class="thumb"></div>
+        <div class="body"><div class="title">${esc(s.title)}</div>
+          <div class="meta"><span>${t.icon} ${esc(t.label)}</span><span>⏱ ${s.duration}s</span><span>📅 ${esc(scheduleSummary(s))}</span>
+          ${s.active ? '' : '<span class="badge warn">Paused</span>'}</div></div>
+        <div class="acts">
+          <button class="btn sm" data-act="up" data-id="${s.id}" ${i === 0 ? 'disabled' : ''} title="Move earlier">↑</button>
+          <button class="btn sm" data-act="down" data-id="${s.id}" ${i === data.length - 1 ? 'disabled' : ''} title="Move later">↓</button>
+          <button class="btn sm" data-act="edit" data-id="${s.id}">Edit</button>
+          <button class="btn sm" data-act="toggle" data-id="${s.id}">${s.active ? 'Pause' : 'Resume'}</button>
+          <button class="btn sm" data-act="dup" data-id="${s.id}">Copy</button>
+          <button class="btn sm danger" data-act="del" data-id="${s.id}">Delete</button>
+        </div>`;
+      grid.appendChild(card);
+      mountSlide(card.querySelector('.thumb'), s);
+    });
+  }
+
+  const byId = (id) => S.slides.find((x) => x.id === id);
+  const move = async (id, dir) => {
+    const arr = [...S.slides]; const i = arr.findIndex((x) => x.id === id); const j = i + dir;
+    if (j < 0 || j >= arr.length) return;
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+    const res = await Promise.all(arr.map((s, k) => (s.sort_order === k * 10 ? null : sb.from('slides').update({ sort_order: k * 10 }).eq('id', s.id))));
+    const bad = res.find((r) => r && r.error); if (bad) throw bad.error;
+    loadTab();
+  };
+  delegate(main, {
+    new: () => slideTypePicker(),
+    edit: (id) => slideEditor(byId(id)),
+    up: (id) => move(id, -1),
+    down: (id) => move(id, 1),
+    toggle: async (id) => { const s = byId(id); const { error } = await sb.from('slides').update({ active: !s.active }).eq('id', id); if (error) throw error; loadTab(); },
+    dup: async (id) => {
+      const s = byId(id); const max = Math.max(0, ...S.slides.map((x) => x.sort_order));
+      const { id: _i, created_at, updated_at, created_by, ...rest } = s;
+      const { error } = await sb.from('slides').insert({ ...rest, title: s.title + ' (copy)', sort_order: max + 10 });
+      if (error) throw error; toast('Slide copied'); loadTab();
+    },
+    del: async (id) => {
+      if (!confirm('Delete this slide? This cannot be undone.')) return;
+      const { error } = await sb.from('slides').delete().eq('id', id); if (error) throw error; toast('Slide deleted'); loadTab();
+    },
+  });
+}
+
+function slideTypePicker() {
+  const m = openModal('Choose a slide type', `<div class="types">${Object.entries(SLIDE_TYPES).map(([k, t]) =>
+    `<button data-type="${k}"><span class="ic">${t.icon}</span><b>${esc(t.label)}</b><small>${esc(t.hint)}</small></button>`).join('')}</div>`);
+  m.el.querySelectorAll('[data-type]').forEach((b) => (b.onclick = () => { m.close(); slideEditor(null, b.dataset.type); }));
+}
+
+const optList = (obj, sel) => Object.entries(obj).map(([k, v]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(v)}</option>`).join('');
+
+async function prepImage(file) {
+  if (!/^image\/(jpe?g|png|webp)$/.test(file.type) || typeof createImageBitmap === 'undefined') return file;
+  const bmp = await createImageBitmap(file);
+  const sc = Math.min(1, 1920 / Math.max(bmp.width, bmp.height));
+  if (sc === 1 && file.size < 1.5e6) return file;
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  const png = file.type === 'image/png';
+  const blob = await new Promise((r) => c.toBlob(r, png ? 'image/png' : 'image/jpeg', 0.86));
+  return new File([blob], file.name.replace(/\.\w+$/, png ? '.png' : '.jpg'), { type: blob.type });
+}
+
+async function uploadMedia(file) {
+  const f = await prepImage(file);
+  const folder = S.pid === 'global' ? 'global' : S.pid;
+  const path = `${folder}/${Date.now()}-${f.name.replace(/[^\w.-]+/g, '_')}`;
+  const { error } = await sb.storage.from('media').upload(path, f, { cacheControl: '31536000' });
+  if (error) throw error;
+  return sb.storage.from('media').getPublicUrl(path).data.publicUrl;
+}
+
+function slideEditor(existing, newType) {
+  const type = existing ? existing.type : newType;
+  const def = SLIDE_TYPES[type] || { label: type };
+  const d = existing ? JSON.parse(JSON.stringify(existing)) : {
+    type, title: '', duration: type === 'video' ? 20 : 10, active: true, days: null,
+    starts_at: null, ends_at: null, start_time: null, end_time: null,
+    content: type === 'announcement' ? { theme: 'brand', layout: 'center', heading: '', body: '', kicker: '' }
+      : type === 'image' ? { fit: 'cover' } : type === 'weather' ? { theme: 'brand' } : type === 'clock' ? { theme: 'midnight' } : {},
+  };
+  d.days = d.days || [];
+
+  const text = (k, label, ph = '', hint = '') => `<label class="f"><span class="l">${label}</span><input data-c="${k}" value="${esc(d.content[k] || '')}" placeholder="${esc(ph)}">${hint ? `<span class="hint">${hint}</span>` : ''}</label>`;
+  const media = (k, label, accept) => `<div class="f"><span class="l" style="font-weight:600;font-size:13px;display:block;margin-bottom:5px">${label}</span>
+    <div class="drop" data-drop="${k}">${d.content[k] && accept.startsWith('image') ? `<img src="${esc(d.content[k])}" alt="">` : ''}
+      <input type="file" accept="${accept}" data-file="${k}"><div class="small muted" data-status style="margin-top:6px">${d.content[k] ? 'Uploaded. Choose another file to replace.' : 'Choose a file to upload'}</div></div>
+    <input data-c="${k}" value="${esc(d.content[k] || '')}" placeholder="…or paste a link" style="margin-top:8px"></div>`;
+
+  let fields = '';
+  if (type === 'announcement') {
+    fields = `${text('kicker', 'Small label (optional)', 'NOTICE')}${text('heading', 'Headline', 'Pool closed for maintenance')}
+      <label class="f"><span class="l">Message</span><textarea data-c="body" placeholder="Details residents should know…">${esc(d.content.body || '')}</textarea></label>
+      <div class="cols2"><label class="f"><span class="l">Layout</span><select data-c="layout">${optList({ center: 'Centered', left: 'Left aligned', split: 'Text + photo' }, d.content.layout)}</select></label>
+      <label class="f"><span class="l">Style</span><select data-c="theme">${optList(THEMES, d.content.theme)}</select></label></div>
+      ${media('image', 'Photo (optional)', 'image/*')}`;
+  } else if (type === 'image') {
+    fields = `${media('url', 'Image', 'image/*')}
+      <div class="cols2"><label class="f"><span class="l">Fit</span><select data-c="fit">${optList({ cover: 'Fill screen (crop)', contain: 'Show whole image' }, d.content.fit)}</select></label>
+      ${text('caption', 'Caption (optional)')}</div>`;
+  } else if (type === 'video') {
+    fields = `${media('url', 'Video (MP4, up to 50 MB)', 'video/mp4,video/webm')}`;
+  } else if (type === 'weather' || type === 'clock') {
+    fields = `<label class="f"><span class="l">Style</span><select data-c="theme">${optList(THEMES, d.content.theme)}</select></label>
+      ${type === 'weather' ? '<p class="muted small">Uses the location set in this property\'s Settings tab.</p>' : ''}`;
+  }
+
+  const m = openModal(existing ? `Edit ${def.label.toLowerCase()} slide` : `New ${def.label.toLowerCase()} slide`, `
+    <div class="editor">
+      <div>
+        <label class="f"><span class="l">Name (for your reference)</span><input data-f="title" value="${esc(d.title)}" placeholder="${esc(def.label)}"></label>
+        ${fields}
+        <div class="cols2">
+          <label class="f"><span class="l">Seconds on screen</span><input data-f="duration" type="number" min="3" max="600" value="${d.duration}"></label>
+          <label class="f"><span class="l">Status</span><label class="check" style="margin-top:8px"><input type="checkbox" data-f="active" ${d.active ? 'checked' : ''}> Active</label></label>
+        </div>
+        <details class="adv" ${(d.starts_at || d.ends_at || d.days.length || d.start_time || d.end_time) ? 'open' : ''}><summary>📅 Schedule (optional)</summary>
+          <div class="cols2"><label class="f"><span class="l">Show from</span><input type="datetime-local" data-f="starts_at" value="${toLocalInput(d.starts_at)}"></label>
+          <label class="f"><span class="l">Show until</span><input type="datetime-local" data-f="ends_at" value="${toLocalInput(d.ends_at)}"></label></div>
+          <div class="f"><span class="l" style="font-weight:600;font-size:13px;display:block;margin-bottom:6px">Days of week <span class="muted">(none selected = every day)</span></span>
+            <div class="days">${DAYS.map((l, i) => `<label title="${DAY_NAMES[i]}"><input type="checkbox" data-day="${i}" ${d.days.includes(i) ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>
+          <div class="cols2"><label class="f"><span class="l">Daily from</span><input type="time" data-f="start_time" value="${hhmm(d.start_time)}"></label>
+          <label class="f"><span class="l">Daily until</span><input type="time" data-f="end_time" value="${hhmm(d.end_time)}"></label></div>
+          <p class="muted small" style="margin:0">Times use the property's time zone.</p>
+        </details>
+      </div>
+      <div class="pv"><div class="tools"><button class="btn sm" data-orient="land">▭ Landscape</button><button class="btn sm" data-orient="port">▯ Portrait</button></div>
+        <div class="box" id="pvbox"></div><p class="muted small" style="text-align:center">Live preview — sizes automatically to any screen</p></div>
+    </div>`, { wide: true, footer: '<button class="btn" data-close>Cancel</button><button class="btn primary" id="save">Save slide</button>' });
+
+  const el = m.el;
+  const box = el.querySelector('#pvbox');
+  let pvEl = null, timer = null;
+  const preview = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      if (pvEl && pvEl._cleanup) pvEl._cleanup();
+      box.innerHTML = '';
+      const slide = { ...d, title: d.title || def.label };
+      const r = await renderSlide(slide, { property: previewProperty() });
+      box.appendChild(r); pvEl = r;
+    }, 120);
+  };
+  m._cleanup = () => { if (pvEl && pvEl._cleanup) pvEl._cleanup(); };
+  el._onclose = m._cleanup;
+  preview();
+
+  el.querySelectorAll('[data-orient]').forEach((b) => (b.onclick = () => { box.classList.toggle('portrait', b.dataset.orient === 'port'); preview(); }));
+  const sync = (e) => {
+    const t = e.target;
+    if (t.dataset.c !== undefined) { d.content[t.dataset.c] = t.value; el.querySelectorAll(`[data-c="${t.dataset.c}"]`).forEach((o) => { if (o !== t) o.value = t.value; }); }
+    else if (t.dataset.f !== undefined) {
+      const k = t.dataset.f;
+      d[k] = t.type === 'checkbox' ? t.checked : t.type === 'number' ? +t.value : (k === 'starts_at' || k === 'ends_at') ? fromLocalInput(t.value) : (t.value || (k.endsWith('time') ? null : ''));
+    } else if (t.dataset.day !== undefined) {
+      d.days = [...el.querySelectorAll('[data-day]')].filter((x) => x.checked).map((x) => +x.dataset.day);
+    }
+    preview();
+  };
+  el.addEventListener('input', sync); el.addEventListener('change', (e) => { if (!e.target.dataset.file) sync(e); });
+
+  el.querySelectorAll('[data-file]').forEach((inp) => (inp.onchange = async () => {
+    const f = inp.files[0]; if (!f) return;
+    const status = inp.parentElement.querySelector('[data-status]');
+    status.textContent = 'Uploading…';
+    try {
+      const url = await uploadMedia(f);
+      d.content[inp.dataset.file] = url;
+      el.querySelectorAll(`[data-c="${inp.dataset.file}"]`).forEach((o) => (o.value = url));
+      status.textContent = 'Uploaded ✓'; preview();
+    } catch (e) { status.textContent = 'Upload failed'; fail(e); }
+  }));
+
+  el.querySelector('#save').onclick = async (e) => {
+    const c = d.content;
+    if (type === 'announcement' && !(c.heading || '').trim()) return toast('Please add a headline.', true);
+    if ((type === 'image' || type === 'video') && !c.url) return toast('Please upload a file or paste a link.', true);
+    if (d.duration < 3) return toast('Minimum is 3 seconds.', true);
+    e.target.disabled = true;
+    const max = Math.max(0, ...S.slides.map((x) => x.sort_order));
+    const row = {
+      property_id: S.pid === 'global' ? null : S.pid, type, content: c,
+      title: (d.title || c.heading || def.label).trim(), duration: d.duration || 10, active: d.active,
+      starts_at: d.starts_at || null, ends_at: d.ends_at || null,
+      days: d.days.length && d.days.length < 7 ? d.days : null,
+      start_time: d.start_time || null, end_time: d.end_time || null,
+    };
+    const { error } = existing
+      ? await sb.from('slides').update(row).eq('id', existing.id)
+      : await sb.from('slides').insert({ ...row, sort_order: max + 10 });
+    if (error) { e.target.disabled = false; return fail(error); }
+    toast('Slide saved'); m.close(); loadTab();
+  };
+}
+
+// ---------- banners ------------------------------------------------------
+const BANNER_STYLES = { info: 'Info (blue)', success: 'Good news (green)', warning: 'Warning (amber)', urgent: 'Urgent (red)' };
+
+async function tabBanners(main) {
+  const rid = ++S.rid;
+  let q = sb.from('banners').select('*').order('created_at', { ascending: false });
+  q = S.pid === 'global' ? q.is('property_id', null) : q.eq('property_id', S.pid);
+  const { data, error } = await q;
+  if (rid !== S.rid) return;
+  if (error) throw error;
+  S.banners = data;
+  main.innerHTML = `
+    <div class="bar-row"><div><h2>Banners</h2><p class="muted">Persistent notices shown above or below the slides. An <b>emergency alert</b> takes over the whole screen.</p></div>
+      <div class="row"><button class="btn sos" data-act="sos">🚨 Emergency alert</button><button class="btn primary" data-act="new">＋ New banner</button></div></div>
+    ${data.length ? data.map((b) => `
+      <div class="banner-item" style="${b.active ? '' : 'opacity:.55'}"><div class="swatch sw-${b.emergency ? 'urgent' : b.style}"></div>
+        <div class="t"><b>${b.emergency ? '🚨 ' : ''}${esc(b.text)}</b>
+          <span class="muted small">${b.emergency ? 'Full-screen emergency' : esc(b.position === 'top' ? 'Top bar' : 'Bottom bar')} · ${esc(scheduleSummary(b))}${b.active ? '' : ' · Paused'}</span></div>
+        <button class="btn sm" data-act="edit" data-id="${b.id}">Edit</button>
+        <button class="btn sm" data-act="toggle" data-id="${b.id}">${b.active ? 'Turn off' : 'Turn on'}</button>
+        <button class="btn sm danger" data-act="del" data-id="${b.id}">Delete</button></div>`).join('')
+    : '<div class="empty"><div class="big">📌</div><b>No banners</b><p>Add a persistent banner for things like office hours or reminders.</p></div>'}`;
+  const byId = (id) => S.banners.find((x) => x.id === id);
+  delegate(main, {
+    new: () => bannerEditor(null), sos: () => bannerEditor(null, true), edit: (id) => bannerEditor(byId(id)),
+    toggle: async (id) => { const { error } = await sb.from('banners').update({ active: !byId(id).active }).eq('id', id); if (error) throw error; loadTab(); },
+    del: async (id) => { if (!confirm('Delete this banner?')) return; const { error } = await sb.from('banners').delete().eq('id', id); if (error) throw error; loadTab(); },
+  });
+}
+
+function bannerEditor(b, sos = false) {
+  const d = b ? { ...b } : { text: '', style: sos ? 'urgent' : 'info', position: 'bottom', emergency: sos, active: true, starts_at: null, ends_at: null };
+  const m = openModal(b ? 'Edit banner' : sos ? '🚨 Emergency alert' : 'New banner', `
+    ${sos ? '<div class="err">This takes over <b>every screen</b> in this property immediately (within ~20 seconds) until you turn it off.</div>' : ''}
+    <label class="f"><span class="l">Message</span><textarea id="bt" placeholder="Office closed Monday for the holiday">${esc(d.text)}</textarea></label>
+    <div class="cols2"><label class="f"><span class="l">Style</span><select id="bs">${optList(BANNER_STYLES, d.style)}</select></label>
+      <label class="f"><span class="l">Position</span><select id="bp">${optList({ bottom: 'Bottom bar', top: 'Top bar' }, d.position)}</select></label></div>
+    <label class="check" style="margin-bottom:14px"><input type="checkbox" id="be" ${d.emergency ? 'checked' : ''}> Emergency — full-screen takeover</label>
+    <div class="cols2"><label class="f"><span class="l">Show from (optional)</span><input type="datetime-local" id="b1" value="${toLocalInput(d.starts_at)}"></label>
+      <label class="f"><span class="l">Show until (optional)</span><input type="datetime-local" id="b2" value="${toLocalInput(d.ends_at)}"></label></div>
+    <label class="check"><input type="checkbox" id="ba" ${d.active ? 'checked' : ''}> Active</label>`,
+  { footer: '<button class="btn" data-close>Cancel</button><button class="btn primary" id="save">Save</button>' });
+  const $ = (s) => m.el.querySelector(s);
+  $('#save').onclick = async (e) => {
+    const text = $('#bt').value.trim(); if (!text) return toast('Please enter a message.', true);
+    const row = { property_id: S.pid === 'global' ? null : S.pid, text, style: $('#bs').value, position: $('#bp').value, emergency: $('#be').checked,
+      active: $('#ba').checked, starts_at: fromLocalInput($('#b1').value), ends_at: fromLocalInput($('#b2').value) };
+    e.target.disabled = true;
+    const { error } = b ? await sb.from('banners').update(row).eq('id', b.id) : await sb.from('banners').insert(row);
+    if (error) { e.target.disabled = false; return fail(error); }
+    toast('Banner saved'); m.close(); loadTab();
+  };
+}
+
+// ---------- screens ------------------------------------------------------
+async function tabScreens(main) {
+  const rid = ++S.rid;
+  const { data, error } = await sb.from('screens').select('*').eq('property_id', S.pid).order('created_at');
+  if (rid !== S.rid) return;
+  if (error) throw error;
+  S.screens = data;
+  const manage = canManage();
+  const playerBase = new URL('../player/', location.href).href;
+  const status = (s) => {
+    if (!s.claimed_at) return `<span class="badge warn">Waiting to pair</span>`;
+    const age = s.last_seen ? (Date.now() - new Date(s.last_seen)) / 1000 : Infinity;
+    if (age < 90) return '<span class="badge ok">● Online</span>';
+    return `<span class="badge bad">Offline</span> <span class="muted small">${s.last_seen ? 'last seen ' + new Date(s.last_seen).toLocaleString() : 'never connected'}</span>`;
+  };
+  main.innerHTML = `
+    <div class="bar-row"><div><h2>Screens</h2><p class="muted">Open <b>${esc(playerBase)}</b> in the TV's web browser and enter the pairing code shown here.</p></div>
+      ${manage ? '<button class="btn primary" data-act="add">＋ Add screen</button>' : ''}</div>
+    ${data.length ? `<div class="grid">${data.map((s) => `
+      <div class="card pad"><div class="row" style="justify-content:space-between"><div class="title" style="font-size:16px;font-weight:700">📺 ${esc(s.name)}</div>${status(s)}</div>
+        ${!s.claimed_at && s.pairing_code ? `<p class="muted small" style="margin:14px 0 6px">Pairing code</p><div class="code">${esc(s.pairing_code)}</div>` : ''}
+        ${manage ? `<div class="row" style="margin-top:14px">
+          ${s.claimed_at ? '' : `<button class="btn sm" data-act="link" data-id="${s.id}">Copy pairing link</button>`}
+          <button class="btn sm" data-act="repair" data-id="${s.id}">Re-pair</button>
+          <button class="btn sm" data-act="rename" data-id="${s.id}">Rename</button>
+          <button class="btn sm danger" data-act="del" data-id="${s.id}">Remove</button></div>` : ''}</div>`).join('')}</div>`
+    : '<div class="empty"><div class="big">📺</div><b>No screens yet</b><p>Add a screen to get a pairing code for a TV or display.</p></div>'}`;
+  const byId = (id) => S.screens.find((x) => x.id === id);
+  delegate(main, {
+    add: async () => {
+      const name = prompt('Screen name (e.g. "Lobby TV")'); if (!name) return;
+      const { error } = await sb.from('screens').insert({ property_id: S.pid, name: name.trim() }); if (error) throw error; loadTab();
+    },
+    rename: async (id) => {
+      const name = prompt('New name', byId(id).name); if (!name) return;
+      const { error } = await sb.from('screens').update({ name: name.trim() }).eq('id', id); if (error) throw error; loadTab();
+    },
+    link: async (id) => { await navigator.clipboard.writeText(`${playerBase}?code=${byId(id).pairing_code}`); toast('Link copied — open it on the display'); },
+    repair: async (id) => {
+      if (!confirm('Disconnect this screen and generate a new pairing code?')) return;
+      const { error } = await sb.rpc('repair_screen', { p_screen: id }); if (error) throw error; loadTab();
+    },
+    del: async (id) => {
+      if (!confirm('Remove this screen? The display will return to the pairing screen.')) return;
+      const { error } = await sb.from('screens').delete().eq('id', id); if (error) throw error; loadTab();
+    },
+  });
+}
+
+// ---------- settings -----------------------------------------------------
+async function tabSettings(main) {
+  const p = prop();
+  const tzs = (Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles']);
+  const b = p.brand || {}; const st = p.settings || {};
+  main.innerHTML = `
+    <div class="bar-row"><div><h2>Property settings</h2><p class="muted">Location drives weather and local time. Branding colors are used on slides.</p></div></div>
+    <form id="sf" class="card pad" style="max-width:760px">
+      <label class="f"><span class="l">Property name</span><input name="name" required value="${esc(p.name)}"></label>
+      <label class="f"><span class="l">Street address</span><input name="address" value="${esc(p.address || '')}"></label>
+      <h3 style="margin-top:22px">📍 Location</h3>
+      <div class="row" style="margin-bottom:10px"><input id="cityq" placeholder="Search a city (e.g. Austin)" value="${esc(p.city || '')}" style="flex:1"><button class="btn" type="button" data-act="lookup">Look up</button></div>
+      <div id="cityres"></div>
+      <div class="cols3"><label class="f"><span class="l">City label</span><input name="city" value="${esc(p.city || '')}"></label>
+        <label class="f"><span class="l">Latitude</span><input name="latitude" type="number" step="any" value="${p.latitude ?? ''}"></label>
+        <label class="f"><span class="l">Longitude</span><input name="longitude" type="number" step="any" value="${p.longitude ?? ''}"></label></div>
+      <label class="f"><span class="l">Time zone</span><input name="timezone" list="tzlist" value="${esc(p.timezone)}"><datalist id="tzlist">${tzs.map((z) => `<option value="${z}">`).join('')}</datalist></label>
+      <h3 style="margin-top:22px">🎨 Branding &amp; display</h3>
+      <div class="cols3"><label class="f"><span class="l">Primary color</span><input type="color" name="primary" value="${esc(b.primary || '#2563eb')}"></label>
+        <label class="f"><span class="l">Accent color</span><input type="color" name="accent" value="${esc(b.accent || '#f59e0b')}"></label>
+        <label class="f"><span class="l">Units</span><select name="units">${optList({ imperial: '°F / mph', metric: '°C / km/h' }, st.units || 'imperial')}</select></label></div>
+      <div class="f"><span class="l" style="font-weight:600;font-size:13px;display:block;margin-bottom:5px">Logo</span>
+        <div class="drop">${b.logo ? `<img src="${esc(b.logo)}" id="logoimg" alt="">` : '<img id="logoimg" alt="" hidden>'}<input type="file" accept="image/*" id="logofile"><div class="small muted" id="logost">${b.logo ? 'Choose another file to replace' : 'Upload a logo (PNG with transparent background works best)'}</div></div>
+        ${b.logo ? '<button class="btn sm" type="button" data-act="rmlogo" style="margin-top:8px">Remove logo</button>' : ''}</div>
+      <label class="check" style="margin:6px 0 18px"><input type="checkbox" name="holiday" ${st.holiday_themes !== false ? 'checked' : ''}> Show automatic holiday greetings &amp; seasonal effects</label>
+      <div class="row"><button class="btn primary" type="submit">Save settings</button>
+        ${isAdmin() ? '<button class="btn danger" type="button" data-act="delprop" style="margin-left:auto">Delete property</button>' : ''}</div>
+    </form>`;
+
+  let logo = b.logo || null;
+  const form = document.getElementById('sf');
+  document.getElementById('logofile').onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const stEl = document.getElementById('logost'); stEl.textContent = 'Uploading…';
+    try { logo = await uploadMedia(f); const im = document.getElementById('logoimg'); im.src = logo; im.hidden = false; stEl.textContent = 'Uploaded ✓ — remember to Save'; }
+    catch (err) { stEl.textContent = 'Upload failed'; fail(err); }
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(form);
+    const tz = String(f.get('timezone')).trim();
+    if (!safeTz(tz)) return toast('That time zone is not recognised (example: America/Chicago).', true);
+    const num = (v) => (v === '' || v == null ? null : +v);
+    const row = {
+      name: String(f.get('name')).trim(), address: f.get('address') || null, city: f.get('city') || null,
+      latitude: num(f.get('latitude')), longitude: num(f.get('longitude')), timezone: tz,
+      brand: { primary: f.get('primary'), accent: f.get('accent'), logo },
+      settings: { ...st, units: f.get('units'), holiday_themes: f.get('holiday') === 'on' },
+    };
+    const { data, error } = await sb.from('properties').update(row).eq('id', p.id).select().single();
+    if (error) return fail(error);
+    Object.assign(p, data); toast('Settings saved'); render();
+  };
+  delegate(main, {
+    lookup: async () => {
+      const q = document.getElementById('cityq').value.split(',')[0].trim(); if (!q) return;
+      const res = document.getElementById('cityres'); res.innerHTML = '<p class="muted small">Searching…</p>';
+      const hits = await geocode(q);
+      if (!hits.length) { res.innerHTML = '<p class="muted small">No matches. Enter coordinates manually below.</p>'; return; }
+      res.innerHTML = `<select id="cityopt" style="margin-bottom:12px"><option value="">Choose the right match…</option>${hits.map((h, i) => `<option value="${i}">${esc(h.label)}</option>`).join('')}</select>`;
+      document.getElementById('cityopt').onchange = (e) => {
+        const h = hits[e.target.value]; if (!h) return;
+        form.city.value = h.label.split(',').slice(0, 2).join(',').trim(); form.latitude.value = h.latitude; form.longitude.value = h.longitude; form.timezone.value = h.timezone;
+      };
+    },
+    rmlogo: () => { logo = null; document.getElementById('logoimg').hidden = true; toast('Logo removed — Save to apply'); },
+    delprop: async () => {
+      if (prompt(`This permanently deletes "${p.name}", its slides, banners and screens.\nType the property name to confirm:`) !== p.name) return;
+      const { error } = await sb.from('properties').delete().eq('id', p.id); if (error) throw error;
+      S.pid = null; toast('Property deleted'); await loadProps(); render();
+    },
+  });
+}
+
+// ---------- team ---------------------------------------------------------
+async function tabTeam(main) {
+  const rid = ++S.rid;
+  const { data, error } = await sb.rpc('list_members', { p_property: S.pid });
+  if (rid !== S.rid) return;
+  if (error) throw error;
+  const admin = isAdmin();
+  main.innerHTML = `
+    <div class="bar-row"><div><h2>Team</h2><p class="muted"><b>Managers</b> can change settings, screens and content. <b>Editors</b> can only post slides and banners. Administrators see every property.</p></div></div>
+    ${admin ? `<form id="addm" class="card pad row" style="margin-bottom:18px"><input name="email" type="email" required placeholder="teammate@company.com" style="flex:1;min-width:220px">
+      <select name="role" style="width:auto"><option value="manager">Property manager</option><option value="editor">Editor</option></select>
+      <button class="btn primary" type="submit">Add to property</button></form>
+      <p class="muted small" style="margin:-8px 0 16px">They must create an account first (on the sign-in page), then you can add them by email.</p>` : ''}
+    ${data.length ? `<table><thead><tr><th>Name</th><th>Email</th><th>Role</th>${admin ? '<th></th>' : ''}</tr></thead><tbody>
+      ${data.map((m) => `<tr><td>${esc(m.full_name || '—')}</td><td>${esc(m.email)}</td>
+        <td>${admin ? `<select data-role="${m.user_id}" style="width:auto"><option value="manager" ${m.role === 'manager' ? 'selected' : ''}>Manager</option><option value="editor" ${m.role === 'editor' ? 'selected' : ''}>Editor</option></select>` : `<span class="badge blue">${esc(m.role)}</span>`}</td>
+        ${admin ? `<td style="text-align:right"><button class="btn sm danger" data-act="rm" data-id="${m.user_id}">Remove</button></td>` : ''}</tr>`).join('')}</tbody></table>`
+    : '<div class="empty"><div class="big">👥</div><b>No team members yet</b><p>Administrators always have access. Add property managers here.</p></div>'}`;
+  const f = document.getElementById('addm');
+  if (f) f.onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(f);
+    const { error } = await sb.rpc('add_member', { p_property: S.pid, p_email: fd.get('email'), p_role: fd.get('role') });
+    if (error) return fail(error); toast('Added'); loadTab();
+  };
+  main.onchange = async (e) => {
+    const id = e.target.dataset.role; if (!id) return;
+    const { error } = await sb.from('property_members').update({ role: e.target.value }).eq('property_id', S.pid).eq('user_id', id);
+    if (error) fail(error); else toast('Role updated');
+  };
+  delegate(main, {
+    rm: async (id) => {
+      if (!confirm('Remove this person from the property?')) return;
+      const { error } = await sb.from('property_members').delete().eq('property_id', S.pid).eq('user_id', id); if (error) throw error; loadTab();
+    },
+  });
+}
+
+// ---------- users (admin) -----------------------------------------------
+async function tabUsers(main) {
+  const rid = ++S.rid;
+  const { data, error } = await sb.from('profiles').select('*').order('created_at');
+  if (rid !== S.rid) return;
+  if (error) throw error;
+  main.innerHTML = `
+    <div class="bar-row"><div><h2>All users</h2><p class="muted">Everyone who has created an account. Make someone an administrator to give them access to every property.</p></div></div>
+    <table><thead><tr><th>Name</th><th>Email</th><th>Joined</th><th>Access</th><th></th></tr></thead><tbody>
+    ${data.map((u) => `<tr><td>${esc(u.full_name || '—')}</td><td>${esc(u.email)}</td><td>${new Date(u.created_at).toLocaleDateString()}</td>
+      <td>${u.is_admin ? '<span class="badge ok">Administrator</span>' : '<span class="badge">Standard</span>'}</td>
+      <td style="text-align:right">${u.id === S.user.id ? '<span class="muted small">You</span>' : `<button class="btn sm" data-act="admin" data-id="${u.id}" data-val="${u.is_admin ? 'false' : 'true'}">${u.is_admin ? 'Remove admin' : 'Make admin'}</button>`}</td></tr>`).join('')}
+    </tbody></table>`;
+  delegate(main, {
+    admin: async (id, btn) => {
+      const val = btn.dataset.val === 'true';
+      if (!confirm(val ? 'Give this person full administrator access?' : 'Remove administrator access?')) return;
+      const { error } = await sb.rpc('set_admin', { p_user: id, p_value: val }); if (error) throw error; loadTab();
+    },
+  });
+}
+
+// ---------- boot ---------------------------------------------------------
+(async function boot() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (session) { S.user = session.user; await loadAll(); } else renderAuth();
+  sb.auth.onAuthStateChange((ev, sess) => {
+    setTimeout(() => {
+      if (ev === 'SIGNED_OUT') { S.user = null; S.profile = null; S.pid = null; renderAuth(); }
+      else if (ev === 'PASSWORD_RECOVERY') { S.user = sess.user; loadAll().then(promptNewPassword); }
+      else if (ev === 'SIGNED_IN' && sess && (!S.user || S.user.id !== sess.user.id)) { S.user = sess.user; loadAll(); }
+    }, 0);
+  });
+})();
