@@ -133,6 +133,17 @@ drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created after insert on auth.users
   for each row execute function public.handle_new_user();
 
+-- Back-fill: accounts created before this script ran get a profile too,
+-- and if nobody is an administrator yet, the oldest account becomes one.
+insert into public.profiles (id, email, full_name, is_admin)
+select u.id, u.email, coalesce(u.raw_user_meta_data->>'full_name', ''), false
+from auth.users u
+on conflict (id) do nothing;
+
+update public.profiles set is_admin = true
+where id = (select id from public.profiles order by created_at, id limit 1)
+  and not exists (select 1 from public.profiles where is_admin);
+
 -- keep updated_at fresh
 create or replace function public.touch_updated_at() returns trigger
 language plpgsql as $$ begin new.updated_at = now(); return new; end $$;

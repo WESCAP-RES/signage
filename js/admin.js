@@ -131,8 +131,18 @@ function promptNewPassword() {
 
 // ---------- loading ------------------------------------------------------
 async function loadAll() {
-  const { data: prof, error } = await sb.from('profiles').select('*').eq('id', S.user.id).single();
-  if (error) return fail(error);
+  const { data: prof, error } = await sb.from('profiles').select('*').eq('id', S.user.id).maybeSingle();
+  if (error || !prof) {
+    const msg = error ? error.message : 'Your account has no profile yet.';
+    app.innerHTML = `<div class="auth"><div class="box"><h1>Almost there</h1>
+      <p class="sub">The dashboard couldn't load your account.</p>
+      <div class="err">${esc(msg)}</div>
+      <p class="muted small">If you are the site owner, make sure <b>supabase/schema.sql</b> has been run in the Supabase SQL Editor, then try again.</p>
+      <div class="row"><button class="btn primary" id="retry">Try again</button><button class="btn" id="so">Sign out</button></div></div></div>`;
+    document.getElementById('retry').onclick = () => loadAll();
+    document.getElementById('so').onclick = () => sb.auth.signOut();
+    return;
+  }
   S.profile = prof;
   await loadProps();
   render();
