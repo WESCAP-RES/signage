@@ -568,18 +568,27 @@ async function tabScreens(main) {
   };
   main.innerHTML = `
     <div class="bar-row"><div><h2>Screens</h2><p class="muted">Open <b>${esc(playerBase)}</b> in the TV's web browser and enter the pairing code shown here.</p></div>
-      ${manage ? '<button class="btn primary" data-act="add">＋ Add screen</button>' : ''}</div>
+      ${manage ? '<div class="row">' + (data.length ? '<button class="btn" data-act="refreshall" title="Make every display at this property reload the latest app and content">↻ Refresh all screens</button>' : '') + '<button class="btn primary" data-act="add">＋ Add screen</button></div>' : ''}</div>
     ${data.length ? `<div class="grid">${data.map((s) => `
       <div class="card pad"><div class="row" style="justify-content:space-between"><div class="title" style="font-size:16px;font-weight:700">📺 ${esc(s.name)}</div>${status(s)}</div>
         ${!s.claimed_at && s.pairing_code ? `<p class="muted small" style="margin:14px 0 6px">Pairing code</p><div class="code">${esc(s.pairing_code)}</div>` : ''}
         ${manage ? `<div class="row" style="margin-top:14px">
           ${s.claimed_at ? '' : `<button class="btn sm" data-act="link" data-id="${s.id}">Copy pairing link</button>`}
+          ${s.claimed_at ? `<button class="btn sm" data-act="refresh" data-id="${s.id}">↻ Refresh</button>` : ''}
           <button class="btn sm" data-act="repair" data-id="${s.id}">Re-pair</button>
           <button class="btn sm" data-act="rename" data-id="${s.id}">Rename</button>
           <button class="btn sm danger" data-act="del" data-id="${s.id}">Remove</button></div>` : ''}</div>`).join('')}</div>`
     : '<div class="empty"><div class="big">📺</div><b>No screens yet</b><p>Add a screen to get a pairing code for a TV or display.</p></div>'}`;
   const byId = (id) => S.screens.find((x) => x.id === id);
   delegate(main, {
+    refresh: async (id) => {
+      const { error } = await sb.from('screens').update({ refresh_at: new Date().toISOString() }).eq('id', id); if (error) throw error;
+      toast('Refresh sent — the display reloads within about 20 seconds');
+    },
+    refreshall: async () => {
+      const { error } = await sb.from('screens').update({ refresh_at: new Date().toISOString() }).eq('property_id', S.pid); if (error) throw error;
+      toast('Refresh sent to all screens — they reload within about 20 seconds');
+    },
     add: async () => {
       const name = prompt('Screen name (e.g. "Lobby TV")'); if (!name) return;
       const { error } = await sb.from('screens').insert({ property_id: S.pid, name: name.trim() }); if (error) throw error; loadTab();

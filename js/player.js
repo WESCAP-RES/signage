@@ -1,6 +1,6 @@
 // TV / display player. Uses plain fetch (no SDK) so it stays light on low-power devices.
 
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import { SUPABASE_URL, SUPABASE_KEY, APP_VERSION } from './config.js';
 import { renderSlide } from './render.js';
 import { zonedParts, scheduleAllows } from './util.js';
 import { currentHoliday, holidayConfig } from './holidays.js';
@@ -30,6 +30,7 @@ let layerOn = 0;
 let currentId = null;
 let currentSig = '';
 let started = false;
+let bootRefresh = null;   // the screen's remote-refresh stamp when it started
 let holidayDef = null;       // active holiday (or null)
 let holidayEffects = false;  // show falling effects behind slides
 
@@ -92,11 +93,31 @@ async function fetchContent() {
   }
 }
 
+// Reload when a newer version of the app has been published.
+async function checkVersion() {
+  try {
+    const r = await fetch(new URL('./config.js', import.meta.url).href + '?t=' + Date.now(), { cache: 'no-store' });
+    const m = /APP_VERSION\s*=\s*'([^']+)'/.exec(await r.text());
+    if (!m || m[1] === APP_VERSION) return;
+    // Browsers may serve cached files for a few minutes; reload at most once per 15 min per version.
+    const k = 'signage.reloadFor';
+    let last = null; try { last = JSON.parse(localStorage.getItem(k) || 'null'); } catch { /* ignore */ }
+    if (!last || last.v !== m[1] || Date.now() - last.t > 15 * 60 * 1000) {
+      localStorage.setItem(k, JSON.stringify({ v: m[1], t: Date.now() }));
+      location.reload();
+    }
+  } catch { /* offline: try again next time */ }
+}
+
 async function pollLoop() {
   for (;;) {
     await sleep(POLL_MS);
     await fetchContent();
+    // Remote refresh requested from the dashboard
+    const stamp = (content && content.screen && content.screen.refresh_at) || null;
+    if (stamp !== bootRefresh) { location.reload(); return; }
     refreshBanners();
+    checkVersion();
   }
 }
 
@@ -217,6 +238,7 @@ async function begin() {
   const ok = await fetchContent();
   if (!ok) { showPairing('Could not load content. Retrying…'); setTimeout(() => { if (!started) begin(); }, 5000); return; }
   started = true;
+  bootRefresh = (content.screen && content.screen.refresh_at) || null;
   $('pair').hidden = true;
   refreshBanners();
   playLoop();

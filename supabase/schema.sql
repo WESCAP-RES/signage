@@ -84,6 +84,7 @@ create table if not exists public.banners (
 
 create index if not exists slides_property_idx  on public.slides(property_id);
 create index if not exists banners_property_idx on public.banners(property_id);
+alter table public.screens add column if not exists refresh_at timestamptz;   -- set by the dashboard to make a display reload itself
 create index if not exists screens_property_idx on public.screens(property_id);
 
 -- ---------- Helper functions -----------------------------------------
@@ -292,7 +293,7 @@ begin
   select * into p from public.properties where id = s.property_id;
 
   return jsonb_build_object(
-    'screen',   jsonb_build_object('id', s.id, 'name', s.name),
+    'screen',   jsonb_build_object('id', s.id, 'name', s.name, 'refresh_at', s.refresh_at),
     'property', jsonb_build_object('id', p.id, 'name', p.name, 'address', p.address,
                   'city', p.city, 'latitude', p.latitude, 'longitude', p.longitude,
                   'timezone', p.timezone, 'brand', p.brand, 'settings', p.settings),
