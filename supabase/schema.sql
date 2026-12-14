@@ -277,6 +277,113 @@ begin
   return code;
 end $$;
 
+-- ---------- Invitations ------------------------------------------------
+-- An invitation is matched by email. When that person signs in with a confirmed
+-- email, claim_invitations() gives them the listed properties automatically.
+
+create table if not exists public.invitations (
+  id            uuid primary key default gen_random_uuid(),
+  email         text not null,
+  role          text not null default 'manager' check (role in ('manager','editor')),
+  property_ids  uuid[] not null default '{}',
+  make_admin    boolean not null default false,
+  invited_by    uuid default auth.uid(),
+  created_at    timestamptz not null default now(),
+  expires_at    timestamptz not null default now() + interval '30 days',
+  accepted_at   timestamptz
+);
+create index if not exists invitations_email_idx on public.invitations (lower(email));
+alter table public.invitations enable row level security;   -- no policies: only the functions below can touch it
+
+create or replace function public.create_invitation(p_email text, p_role text, p_properties uuid[], p_admin boolean default false)
+returns text language plpgsql security definer set search_path = public as $$
+declare em text := lower(trim(p_email)); pid uuid; uid uuid;
+begin
+  if auth.uid() is null then raise exception 'Please sign in first'; end if;
+  if em !~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' then raise exception 'Please enter a valid email address'; end if;
+  if p_role not in ('manager','editor') then raise exception 'Invalid role'; end if;
+  if p_admin and not public.is_admin() then raise exception 'Only administrators can invite administrators'; end if;
+  if coalesce(array_length(p_properties, 1), 0) = 0 and not p_admin then raise exception 'Choose at least one property'; end if;
+  foreach pid in array coalesce(p_properties, '{}') loop
+    if not exists (select 1 from public.properties where id = pid) then raise exception 'Property not found'; end if;
+    if not public.can_manage(pid) then raise exception 'You can only invite people to properties you manage'; end if;
+  end loop;
+
+  -- already has a confirmed account? grant access right away
+  select p.id into uid from public.profiles p join auth.users u on u.id = p.id
+   where lower(p.email) = em and u.email_confirmed_at is not null;
+  if uid is not null then
+    foreach pid in array coalesce(p_properties, '{}') loop
+      insert into public.property_members (property_id, user_id, role) values (pid, uid, p_role)
+      on conflict (property_id, user_id) do update
+        set role = case when excluded.role = 'manager' then 'manager' else public.property_members.role end;
+    end loop;
+    if p_admin then update public.profiles set is_admin = true where id = uid; end if;
+    return 'added';
+  end if;
+
+  insert into public.invitations (email, role, property_ids, make_admin)
+  values (em, p_role, coalesce(p_properties, '{}'), p_admin);
+  return 'invited';
+end $$;
+
+create or replace function public.list_invitations(p_property uuid default null)
+returns table (id uuid, email text, role text, property_ids uuid[], make_admin boolean, created_at timestamptz, expires_at timestamptz)
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if p_property is null then
+    if not public.is_admin() then raise exception 'Not allowed'; end if;
+    return query select i.id, i.email, i.role, i.property_ids, i.make_admin, i.created_at, i.expires_at
+      from public.invitations i where i.accepted_at is null and i.expires_at > now() order by i.created_at desc;
+  else
+    if not public.can_manage(p_property) then raise exception 'Not allowed'; end if;
+    return query select i.id, i.email, i.role, i.property_ids, i.make_admin, i.created_at, i.expires_at
+      from public.invitations i where i.accepted_at is null and i.expires_at > now() and p_property = any(i.property_ids)
+      order by i.created_at desc;
+  end if;
+end $$;
+
+create or replace function public.revoke_invitation(p_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  delete from public.invitations
+   where id = p_id and (public.is_admin() or invited_by = auth.uid());
+end $$;
+
+-- Called by the dashboard right after sign-in.
+create or replace function public.claim_invitations()
+returns int language plpgsql security definer set search_path = public as $$
+declare u record; inv record; pid uuid; n int := 0;
+begin
+  select id, email, email_confirmed_at into u from auth.users where id = auth.uid();
+  if u.id is null or u.email_confirmed_at is null then return 0; end if;
+  for inv in select * from public.invitations
+              where lower(email) = lower(u.email) and accepted_at is null and expires_at > now() loop
+    foreach pid in array inv.property_ids loop
+      if exists (select 1 from public.properties where id = pid) then
+        insert into public.property_members (property_id, user_id, role) values (pid, u.id, inv.role)
+        on conflict (property_id, user_id) do update
+          set role = case when excluded.role = 'manager' then 'manager' else public.property_members.role end;
+      end if;
+    end loop;
+    if inv.make_admin then update public.profiles set is_admin = true where id = u.id; end if;
+    update public.invitations set accepted_at = now() where id = inv.id;
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+
+revoke all on function public.create_invitation(text, text, uuid[], boolean) from public, anon;
+revoke all on function public.list_invitations(uuid)   from public, anon;
+revoke all on function public.revoke_invitation(uuid)  from public, anon;
+revoke all on function public.claim_invitations()      from public, anon;
+grant execute on function public.create_invitation(text, text, uuid[], boolean) to authenticated;
+grant execute on function public.list_invitations(uuid)   to authenticated;
+grant execute on function public.revoke_invitation(uuid)  to authenticated;
+grant execute on function public.claim_invitations()      to authenticated;
+
+notify pgrst, 'reload schema';
+
 -- ---------- Player functions (callable by TVs without an account) ----
 
 create or replace function public.claim_screen(p_code text) returns text

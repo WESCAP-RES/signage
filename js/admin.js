@@ -81,15 +81,21 @@ async function mountSlide(box, slide) {
 }
 
 // ---------- auth ---------------------------------------------------------
+// An invite link looks like /admin/?invite=person@company.com
+const INVITE_EMAIL = (() => { try { return (new URLSearchParams(location.search).get('invite') || '').trim().toLowerCase(); } catch { return ''; } })();
+const inviteLink = (email) => `${location.origin}${location.pathname}?invite=${encodeURIComponent(email)}`;
+
 function renderAuth(mode = 'in', message = '', error = '') {
+  if (INVITE_EMAIL && mode === 'in' && !message && !error && !renderAuth.shown) { renderAuth.shown = true; mode = 'up'; }
   app.innerHTML = `
   <div class="auth"><div class="box">
     <h1>📺 ${esc(APP_NAME)}</h1>
     <p class="sub">${mode === 'up' ? 'Create your account' : mode === 'reset' ? 'Reset your password' : 'Sign in to manage your displays'}</p>
+    ${INVITE_EMAIL && mode !== 'reset' ? `<div class="info">👋 You've been invited! ${mode === 'up' ? 'Create your account with this email and you will get access automatically after you confirm it.' : 'Sign in with this email to get your access.'}</div>` : ''}
     ${error ? `<div class="err">${esc(error)}</div>` : ''}${message ? `<div class="info">${esc(message)}</div>` : ''}
     <form id="authform">
       ${mode === 'up' ? '<label class="f"><span class="l">Full name</span><input name="name" required autocomplete="name"></label>' : ''}
-      <label class="f"><span class="l">Email</span><input name="email" type="email" required autocomplete="email"></label>
+      <label class="f"><span class="l">Email</span><input name="email" type="email" required autocomplete="email" value="${esc(INVITE_EMAIL)}" ${INVITE_EMAIL && mode === 'up' ? 'readonly' : ''}></label>
       ${mode !== 'reset' ? '<label class="f"><span class="l">Password</span><input name="password" type="password" required minlength="8" autocomplete="' + (mode === 'up' ? 'new-password' : 'current-password') + '"></label>' : ''}
       <button class="btn primary" style="width:100%" type="submit">${mode === 'up' ? 'Create account' : mode === 'reset' ? 'Send reset link' : 'Sign in'}</button>
     </form>
@@ -149,8 +155,16 @@ async function loadAll() {
     return;
   }
   S.profile = prof;
+  // Turn any pending invitations for this (confirmed) email into access
+  let claimed = 0;
+  try {
+    const { data: n } = await sb.rpc('claim_invitations');
+    claimed = n || 0;
+    if (claimed) { const { data: again } = await sb.from('profiles').select('*').eq('id', S.user.id).maybeSingle(); if (again) S.profile = again; }
+  } catch { /* invitations not set up yet */ }
   await loadProps();
   render();
+  if (claimed) toast('Welcome! Your access has been set up from your invitation.');
 }
 
 async function loadProps() {
@@ -849,18 +863,49 @@ async function tabSettings(main) {
 }
 
 // ---------- team ---------------------------------------------------------
+function showInviteLink(email) {
+  const link = inviteLink(email);
+  const subject = `You're invited to manage digital signage`;
+  const body = `You've been invited to ${APP_NAME}.\n\nOpen this link, create your account with this email address, and confirm it. Your access is set up automatically:\n${link}`;
+  const m = openModal('Invitation ready', `
+    <p>Send <b>${esc(email)}</b> this link. When they create their account with that email and confirm it, they get access to the properties you chose — no further steps for you.</p>
+    <label class="f"><span class="l">Invite link</span><input id="ilink" readonly value="${esc(link)}"></label>
+    <p class="muted small">The invitation stays valid for 30 days. Nothing is emailed automatically.</p>`,
+  { footer: `<a class="btn" href="mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}">✉ Open in email</a><button class="btn primary" id="icopy">Copy link</button>` });
+  const inp = m.el.querySelector('#ilink');
+  inp.onfocus = () => inp.select();
+  m.el.querySelector('#icopy').onclick = async () => {
+    try { await navigator.clipboard.writeText(link); toast('Link copied'); } catch { inp.select(); toast('Press Ctrl+C to copy'); }
+  };
+}
+
 async function tabTeam(main) {
   const rid = ++S.rid;
   const { data, error } = await sb.rpc('list_members', { p_property: S.pid });
   if (rid !== S.rid) return;
   if (error) throw error;
   const admin = isAdmin();
+  const mine = S.props.filter((p) => admin || S.roles[p.id] === 'manager');   // properties I may invite people to
+  const { data: pending, error: pErr } = await sb.rpc('list_invitations', { p_property: S.pid });
+  if (rid !== S.rid) return;
+  const propNames = (ids) => (ids || []).map((id) => (S.props.find((p) => p.id === id) || { name: 'a property' }).name).join(', ') || 'All properties';
   main.innerHTML = `
     <div class="bar-row"><div><h2>Team</h2><p class="muted"><b>Managers</b> can change settings, screens and content. <b>Editors</b> can only post slides and banners. Administrators see every property.</p></div></div>
-    ${admin ? `<form id="addm" class="card pad row" style="margin-bottom:18px"><input name="email" type="email" required placeholder="teammate@company.com" style="flex:1;min-width:220px">
-      <select name="role" style="width:auto"><option value="manager">Property manager</option><option value="editor">Editor</option></select>
-      <button class="btn primary" type="submit">Add to property</button></form>
-      <p class="muted small" style="margin:-8px 0 16px">They must create an account first (on the sign-in page), then you can add them by email.</p>` : ''}
+    <form id="addm" class="card pad" style="margin-bottom:18px">
+      <h3 style="margin:0 0 4px">Invite someone</h3>
+      <p class="muted small" style="margin:0 0 12px">Enter their email and choose their properties. If they already have an account they get access right away; otherwise send them the invite link and access is set up automatically when they sign up.</p>
+      <div class="row" style="margin-bottom:10px"><input name="email" type="email" required placeholder="manager@company.com" style="flex:1;min-width:220px">
+        <select name="role" style="width:auto"><option value="manager">Property manager</option><option value="editor">Editor (posts content only)</option></select></div>
+      <div class="f"><span class="l" style="font-weight:600;font-size:13px;display:block;margin-bottom:6px">Properties they can access</span>
+        <div class="row" style="gap:6px 16px">${mine.map((p) => `<label class="check"><input type="checkbox" name="prop" value="${p.id}" ${p.id === S.pid ? 'checked' : ''}> ${esc(p.name)}</label>`).join('') || '<span class="muted small">No properties available.</span>'}</div></div>
+      ${admin ? '<label class="check" style="margin:10px 0 0"><input type="checkbox" name="admin"> Make them an <b>administrator</b> (access to every property and all users)</label>' : ''}
+      <div style="margin-top:12px"><button class="btn primary" type="submit">Send invitation</button></div>
+    </form>
+    ${pErr ? '<div class="err" style="margin-bottom:16px">Invitations are not set up yet. Run the latest <b>supabase/schema.sql</b> in the Supabase SQL Editor.</div>' : ''}
+    ${pending && pending.length ? `<h3 style="margin:0 0 8px">Pending invitations</h3><table style="margin-bottom:22px"><thead><tr><th>Email</th><th>Role</th><th>Properties</th><th>Expires</th><th></th></tr></thead><tbody>
+      ${pending.map((i) => `<tr><td>${esc(i.email)}</td><td><span class="badge blue">${i.make_admin ? 'Administrator' : esc(i.role)}</span></td><td class="small">${esc(propNames(i.property_ids))}</td><td class="small">${new Date(i.expires_at).toLocaleDateString()}</td>
+        <td style="text-align:right;white-space:nowrap"><button class="btn sm" data-act="invlink" data-email="${esc(i.email)}">Invite link</button> <button class="btn sm danger" data-act="invrev" data-id="${i.id}">Cancel</button></td></tr>`).join('')}</tbody></table>` : ''}
+    <h3 style="margin:0 0 8px">Current team</h3>
     ${data.length ? `<table><thead><tr><th>Name</th><th>Email</th><th>Role</th>${admin ? '<th></th>' : ''}</tr></thead><tbody>
       ${data.map((m) => `<tr><td>${esc(m.full_name || '—')}</td><td>${esc(m.email)}</td>
         <td>${admin ? `<select data-role="${m.user_id}" style="width:auto"><option value="manager" ${m.role === 'manager' ? 'selected' : ''}>Manager</option><option value="editor" ${m.role === 'editor' ? 'selected' : ''}>Editor</option></select>` : `<span class="badge blue">${esc(m.role)}</span>`}</td>
@@ -870,8 +915,13 @@ async function tabTeam(main) {
   if (f) f.onsubmit = async (e) => {
     e.preventDefault();
     const fd = new FormData(f);
-    const { error } = await sb.rpc('add_member', { p_property: S.pid, p_email: fd.get('email'), p_role: fd.get('role') });
-    if (error) return fail(error); toast('Added'); loadTab();
+    const email = String(fd.get('email')).trim().toLowerCase();
+    const btn = f.querySelector('button[type=submit]'); btn.disabled = true;
+    const { data: res, error } = await sb.rpc('create_invitation', { p_email: email, p_role: fd.get('role'), p_properties: fd.getAll('prop'), p_admin: !!fd.get('admin') });
+    btn.disabled = false;
+    if (error) return fail(error);
+    if (res === 'added') { toast('They already have an account — access granted.'); loadTab(); }
+    else { showInviteLink(email); loadTab(); }
   };
   main.onchange = async (e) => {
     const id = e.target.dataset.role; if (!id) return;
@@ -879,6 +929,11 @@ async function tabTeam(main) {
     if (error) fail(error); else toast('Role updated');
   };
   delegate(main, {
+    invlink: (id, btn) => showInviteLink(btn.dataset.email),
+    invrev: async (id) => {
+      if (!confirm('Cancel this invitation?')) return;
+      const { error } = await sb.rpc('revoke_invitation', { p_id: id }); if (error) throw error; loadTab();
+    },
     rm: async (id) => {
       if (!confirm('Remove this person from the property?')) return;
       const { error } = await sb.from('property_members').delete().eq('property_id', S.pid).eq('user_id', id); if (error) throw error; loadTab();
@@ -892,8 +947,13 @@ async function tabUsers(main) {
   const { data, error } = await sb.from('profiles').select('*').order('created_at');
   if (rid !== S.rid) return;
   if (error) throw error;
+  const { data: inv } = await sb.rpc('list_invitations', { p_property: null });
+  if (rid !== S.rid) return;
+  const pname = (ids) => (ids || []).map((id) => (S.props.find((p) => p.id === id) || { name: 'a property' }).name).join(', ') || 'All properties';
   main.innerHTML = `
-    <div class="bar-row"><div><h2>All users</h2><p class="muted">Everyone who has created an account. Make someone an administrator to give them access to every property.</p></div></div>
+    <div class="bar-row"><div><h2>All users</h2><p class="muted">Everyone who has created an account. Make someone an administrator to give them access to every property. Invite people from a property's <b>Team</b> tab.</p></div></div>
+    ${inv && inv.length ? `<h3 style="margin:0 0 8px">Pending invitations (${inv.length})</h3><table style="margin-bottom:22px"><thead><tr><th>Email</th><th>Role</th><th>Properties</th><th>Expires</th></tr></thead><tbody>
+      ${inv.map((i) => `<tr><td>${esc(i.email)}</td><td><span class="badge blue">${i.make_admin ? 'Administrator' : esc(i.role)}</span></td><td class="small">${esc(pname(i.property_ids))}</td><td class="small">${new Date(i.expires_at).toLocaleDateString()}</td></tr>`).join('')}</tbody></table><h3 style="margin:0 0 8px">Accounts</h3>` : ''}
     <table><thead><tr><th>Name</th><th>Email</th><th>Joined</th><th>Access</th><th></th></tr></thead><tbody>
     ${data.map((u) => `<tr><td>${esc(u.full_name || '—')}</td><td>${esc(u.email)}</td><td>${new Date(u.created_at).toLocaleDateString()}</td>
       <td>${u.is_admin ? '<span class="badge ok">Administrator</span>' : '<span class="badge">Standard</span>'}</td>
