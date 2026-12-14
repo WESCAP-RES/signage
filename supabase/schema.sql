@@ -331,3 +331,26 @@ create policy media_insert on storage.objects for insert to authenticated
 drop policy if exists media_delete on storage.objects;
 create policy media_delete on storage.objects for delete to authenticated
   using (bucket_id = 'media' and public.can_upload_to((storage.foldername(name))[1]));
+
+-- ---------- Table / function permissions for the API roles -----------
+-- (Newer Supabase projects no longer grant these automatically.
+--  Row level security above still decides which rows each person can see.)
+
+grant usage on schema public to anon, authenticated;
+
+grant select                         on public.profiles         to authenticated;
+grant update (full_name)             on public.profiles         to authenticated;
+grant select, insert, update, delete on public.properties       to authenticated;
+grant select, insert, update, delete on public.property_members to authenticated;
+grant select, insert, update, delete on public.screens          to authenticated;
+grant select, insert, update, delete on public.slides           to authenticated;
+grant select, insert, update, delete on public.banners          to authenticated;
+
+grant execute on function public.is_admin()                          to anon, authenticated;
+grant execute on function public.can_edit(uuid)                      to anon, authenticated;
+grant execute on function public.can_manage(uuid)                    to anon, authenticated;
+grant execute on function public.can_upload_to(text)                 to anon, authenticated;
+grant execute on function public.add_member(uuid, text, text)        to authenticated;
+grant execute on function public.list_members(uuid)                  to authenticated;
+grant execute on function public.set_admin(uuid, boolean)            to authenticated;
+grant execute on function public.repair_screen(uuid)                 to authenticated;
