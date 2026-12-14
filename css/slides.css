@@ -83,6 +83,17 @@
 @keyframes bob{50%{transform:translateY(calc(var(--u)*-2.5)) scale(1.04)}}
 
 /* falling emoji */
-.particles{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:30}
+.particles{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:1}
 .particles span{position:absolute;top:-10%;opacity:.7;animation:fall linear infinite}
 @keyframes fall{from{transform:translateY(-10vh) rotate(0)}to{transform:translateY(115vh) rotate(360deg)}}
+
+/* slide-maker designs */
+.s-design{display:block}
+.d-stage{position:absolute;left:0;top:0;transform-origin:0 0;z-index:2}
+.de{position:absolute;box-sizing:border-box}
+.dt{white-space:pre-wrap;overflow-wrap:break-word;width:100%}
+
+/* emoji rendered as images (identical on every display) */
+.emo{display:inline-block;width:1em;height:1em;vertical-align:-.14em;margin:0 .02em;pointer-events:none}
+.particles .emo{vertical-align:top}
+.h-emoji .emo{vertical-align:top}

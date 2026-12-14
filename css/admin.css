@@ -111,3 +111,7 @@ details.adv[open] summary{margin-bottom:12px}
 .toast.err{background:#b91c1c}
 
 @media(max-width:820px){.editor{grid-template-columns:1fr}.editor .pv{position:static;order:-1}.cols3{grid-template-columns:1fr}header.top{flex-wrap:wrap}main{padding:18px 14px 80px}nav.tabs{padding:0 10px}}
+
+.emoji-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(46px,1fr));gap:4px}
+.emoji-grid button{font-size:28px;border:1px solid var(--line);background:#fff;border-radius:9px;padding:6px;cursor:pointer;line-height:1}
+.emoji-grid button:hover{border-color:var(--brand);background:#eff6ff}

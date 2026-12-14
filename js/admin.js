@@ -2,9 +2,12 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { SUPABASE_URL, SUPABASE_KEY, APP_NAME } from './config.js';
-import { esc, safeTz } from './util.js';
+import { esc, safeTz, zonedParts } from './util.js';
 import { renderSlide, SLIDE_TYPES, THEMES } from './render.js';
 import { geocode } from './weather.js';
+import { openMaker, openTemplateGallery } from './maker.js';
+import { openEmojiPicker } from './emoji.js';
+import { HOLIDAYS, holidayConfig, holidayList, currentHoliday, nextOccurrence } from './holidays.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const app = document.getElementById('app');
@@ -170,7 +173,7 @@ function render() {
     tabs.push(['slides', 'Slides'], ['banners', 'Banners']);
     if (S.pid !== 'global') {
       tabs.push(['screens', 'Screens']);
-      if (canManage()) tabs.push(['settings', 'Settings'], ['team', 'Team']);
+      if (canManage()) tabs.push(['holidays', 'Holidays'], ['settings', 'Settings'], ['team', 'Team']);
     }
   }
   if (admin) tabs.push(['users', 'All users']);
@@ -213,7 +216,7 @@ async function loadTab() {
   }
   main.innerHTML = '<div class="loading">Loading…</div>';
   main.onclick = null; main.onsubmit = null; main.onchange = null;
-  const fn = { slides: tabSlides, banners: tabBanners, screens: tabScreens, settings: tabSettings, team: tabTeam, users: tabUsers }[S.tab];
+  const fn = { slides: tabSlides, banners: tabBanners, screens: tabScreens, holidays: tabHolidays, settings: tabSettings, team: tabTeam, users: tabUsers }[S.tab];
   try { await fn(main); } catch (e) { fail(e); }
 }
 
@@ -298,7 +301,7 @@ async function tabSlides(main) {
   };
   delegate(main, {
     new: () => slideTypePicker(),
-    edit: (id) => slideEditor(byId(id)),
+    edit: (id) => (byId(id).type === 'design' ? designer(byId(id)) : slideEditor(byId(id))),
     up: (id) => move(id, -1),
     down: (id) => move(id, 1),
     toggle: async (id) => { const s = byId(id); const { error } = await sb.from('slides').update({ active: !s.active }).eq('id', id); if (error) throw error; loadTab(); },
@@ -318,7 +321,33 @@ async function tabSlides(main) {
 function slideTypePicker() {
   const m = openModal('Choose a slide type', `<div class="types">${Object.entries(SLIDE_TYPES).map(([k, t]) =>
     `<button data-type="${k}"><span class="ic">${t.icon}</span><b>${esc(t.label)}</b><small>${esc(t.hint)}</small></button>`).join('')}</div>`);
-  m.el.querySelectorAll('[data-type]').forEach((b) => (b.onclick = () => { m.close(); slideEditor(null, b.dataset.type); }));
+  m.el.querySelectorAll('[data-type]').forEach((b) => (b.onclick = () => {
+    m.close();
+    if (b.dataset.type === 'design') designer(null); else slideEditor(null, b.dataset.type);
+  }));
+}
+
+/** Open the slide maker (new design via template gallery, or edit an existing one). */
+function designer(existing) {
+  const p = previewProperty();
+  const cfg = holidayConfig(p.settings);
+  const hol = cfg.enabled && cfg.effects ? currentHoliday(zonedParts(new Date(), p.timezone), cfg) : null;
+  const launch = (design) => openMaker({
+    design, property: p, holiday: hol, upload: uploadMedia, toast,
+    meta: existing ? { title: existing.title, duration: existing.duration, active: existing.active, starts_at: existing.starts_at, ends_at: existing.ends_at, days: existing.days || [], start_time: existing.start_time, end_time: existing.end_time } : { title: '', duration: 10 },
+    onSave: async (meta, content) => {
+      const max = Math.max(0, ...S.slides.map((x) => x.sort_order));
+      const row = {
+        property_id: S.pid === 'global' ? null : S.pid, type: 'design', content, title: meta.title, duration: meta.duration || 10, active: meta.active,
+        starts_at: meta.starts_at || null, ends_at: meta.ends_at || null, days: meta.days.length && meta.days.length < 7 ? meta.days : null,
+        start_time: meta.start_time || null, end_time: meta.end_time || null,
+      };
+      const { error } = existing ? await sb.from('slides').update(row).eq('id', existing.id) : await sb.from('slides').insert({ ...row, sort_order: max + 10 });
+      if (error) throw error;
+      toast('Slide saved'); loadTab();
+    },
+  });
+  if (existing) launch(existing.content); else openTemplateGallery({ property: p, onPick: launch });
 }
 
 const optList = (obj, sel) => Object.entries(obj).map(([k, v]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(v)}</option>`).join('');
@@ -572,6 +601,159 @@ async function tabScreens(main) {
 }
 
 // ---------- settings -----------------------------------------------------
+const DEFAULT_SUB = 'from everyone at {property}';
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function graphemes(s) {
+  const str = String(s || '').trim();
+  if (!str) return [];
+  if (Intl.Segmenter) return Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(str), (x) => x.segment).filter((g) => g.trim());
+  return str.split(/\s+/);
+}
+
+async function saveHolidaySettings(patch, property = prop()) {
+  const cur = holidayConfig(property.settings);
+  const next = { enabled: cur.enabled, effects: cur.effects, greeting_slide: cur.greeting_slide, greeting_seconds: cur.greeting_seconds, overrides: cur.overrides, custom: cur.custom, ...patch };
+  const { data, error } = await sb.from('properties').update({ settings: { ...property.settings, holidays: next } }).eq('id', property.id).select().single();
+  if (error) throw error;
+  Object.assign(property, data);
+}
+
+async function tabHolidays(main) {
+  const p = prop();
+  const draw = () => {
+    const cfg = holidayConfig(p.settings);
+    const parts = zonedParts(new Date(), p.timezone);
+    const active = cfg.enabled ? currentHoliday(parts, cfg) : null;
+    const list = holidayList(cfg);
+    const fmt = (dt) => (dt ? dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : '');
+    main.innerHTML = `
+      <div class="bar-row"><div><h2>Holidays</h2><p class="muted">Choose which holidays show a greeting at <b>${esc(p.name)}</b>, change the wording, colors and falling effects, or add your own events.</p></div>
+        <div class="row">${isAdmin() ? '<button class="btn" data-act="applyall">Copy to all properties</button>' : ''}<button class="btn primary" data-act="addcustom">＋ Custom holiday / event</button></div></div>
+      <div class="card pad" style="margin-bottom:18px"><div class="row" style="gap:22px">
+        <label class="check"><input type="checkbox" data-opt="enabled" ${cfg.enabled ? 'checked' : ''}> Enable holiday features</label>
+        <label class="check"><input type="checkbox" data-opt="effects" ${cfg.effects ? 'checked' : ''}> Falling effects behind slides</label>
+        <label class="check"><input type="checkbox" data-opt="greeting_slide" ${cfg.greeting_slide ? 'checked' : ''}> Greeting slide</label>
+        <label class="check">for <input type="number" data-secs min="3" max="60" value="${cfg.greeting_seconds}" style="width:70px"> seconds</label></div></div>
+      ${active ? `<div class="info">${esc(active.emoji)} Right now: <b>${esc(active.name)}</b> is active on this property's screens.</div>` : ''}
+      <table><thead><tr><th style="width:60px">Show</th><th>Holiday</th><th>Next date</th><th>Greeting</th><th></th></tr></thead><tbody>
+      ${list.map((h) => `<tr style="${h.enabled ? '' : 'opacity:.5'}">
+        <td><input type="checkbox" data-tog="${h.key}" ${h.enabled ? 'checked' : ''}></td>
+        <td><b>${esc(h.emoji)} ${esc(h.name)}</b>${active && active.key === h.key ? ' <span class="badge ok">Active now</span>' : ''}${h.builtin ? '' : ' <span class="badge blue">Custom</span>'}${h.edited ? ' <span class="badge">Edited</span>' : ''}</td>
+        <td>${fmt(nextOccurrence(h, parts))}<div class="muted small">${h.before ? h.before + ' day' + (h.before > 1 ? 's' : '') + ' before' : 'On the day'}${h.after ? ' + ' + h.after + ' after' : ''}</div></td>
+        <td>${esc(h.greeting || '')}</td>
+        <td style="text-align:right;white-space:nowrap"><button class="btn sm" data-act="edit" data-id="${h.key}">Edit</button>
+          ${h.builtin ? (h.edited ? `<button class="btn sm" data-act="reset" data-id="${h.key}">Reset</button>` : '') : `<button class="btn sm danger" data-act="del" data-id="${h.key}">Delete</button>`}</td></tr>`).join('')}
+      </tbody></table>
+      <p class="muted small" style="margin-top:12px">Want a fully custom holiday slide? Create one in the slide maker and give it a schedule (Show from / until) — it will play only on those dates.</p>`;
+  };
+  draw();
+
+  const find = (key) => holidayList(holidayConfig(p.settings)).find((x) => x.key === key);
+  const guard = (fn) => async (...a) => { try { await fn(...a); draw(); } catch (e) { fail(e); draw(); } };
+  main.onchange = guard(async (e) => {
+    const t = e.target;
+    if (t.dataset.opt) await saveHolidaySettings({ [t.dataset.opt]: t.checked });
+    else if (t.dataset.secs !== undefined) await saveHolidaySettings({ greeting_seconds: Math.max(3, +t.value || 8) });
+    else if (t.dataset.tog) {
+      const cfg = holidayConfig(p.settings); const key = t.dataset.tog;
+      if (cfg.custom.some((c) => c.key === key)) await saveHolidaySettings({ custom: cfg.custom.map((c) => (c.key === key ? { ...c, enabled: t.checked } : c)) });
+      else await saveHolidaySettings({ overrides: { ...cfg.overrides, [key]: { ...(cfg.overrides[key] || {}), enabled: t.checked } } });
+    } else return;
+    toast('Saved');
+  });
+  delegate(main, {
+    addcustom: () => holidayEditor(p, null, draw),
+    edit: (key) => holidayEditor(p, find(key), draw),
+    reset: guard(async (key) => {
+      const cfg = holidayConfig(p.settings);
+      await saveHolidaySettings({ overrides: { ...cfg.overrides, [key]: { enabled: (cfg.overrides[key] || {}).enabled !== false } } }); toast('Reset to default');
+    }),
+    del: guard(async (key) => {
+      if (!confirm('Delete this custom holiday?')) return;
+      const cfg = holidayConfig(p.settings); await saveHolidaySettings({ custom: cfg.custom.filter((c) => c.key !== key) });
+    }),
+    applyall: async () => {
+      if (!confirm(`Copy these holiday settings to all ${S.props.length} properties? This replaces their current holiday settings.`)) return;
+      const cfg = holidayConfig(p.settings);
+      for (const other of S.props) if (other.id !== p.id) await saveHolidaySettings(cfg, other);
+      toast('Copied to all properties');
+    },
+  });
+}
+
+function holidayEditor(p, h, done) {
+  const custom = !h || !h.builtin;
+  const base = h && h.builtin ? HOLIDAYS.find((x) => x.key === h.key) : null;
+  const now = new Date();
+  const d = h ? { ...h } : { key: 'c_' + Date.now().toString(36), name: '', month: now.getMonth() + 1, day: now.getDate(), before: 0, after: 0, greeting: '', subtitle: DEFAULT_SUB, emoji: '🎉', colors: ['#1e3a8a', '#7c3aed'], particles: ['🎉', '✨'], density: 'normal', enabled: true };
+  const sub = d.subtitle === undefined ? DEFAULT_SUB : d.subtitle;
+  const m = openModal(h ? `Edit ${d.name}` : 'New custom holiday / event', `
+    <div class="editor"><div>
+      ${custom ? `<label class="f"><span class="l">Name</span><input id="hn" value="${esc(d.name)}" placeholder="Resident Appreciation Day"></label>
+        <div class="cols2"><label class="f"><span class="l">Month</span><select id="hm">${MONTHS.map((x, i) => `<option value="${i + 1}" ${d.month === i + 1 ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+        <label class="f"><span class="l">Day</span><input id="hd" type="number" min="1" max="31" value="${d.day || 1}"></label></div>` : ''}
+      <label class="f"><span class="l">Greeting message</span><input id="hg" value="${esc(d.greeting)}" placeholder="Happy Holidays!"></label>
+      <label class="f"><span class="l">Smaller line underneath</span><input id="hs" value="${esc(sub)}"><span class="hint">Use {property} for the property name. Leave empty to hide.</span></label>
+      <div class="cols3"><label class="f"><span class="l">Big emoji</span><input id="he" value="${esc(d.emoji)}"><button type="button" class="btn sm" data-pick="he" style="margin-top:6px">Pick…</button></label>
+        <label class="f"><span class="l">Color 1</span><input id="hc1" type="color" value="${esc((d.colors || [])[0] || '#1e3a8a')}"></label>
+        <label class="f"><span class="l">Color 2</span><input id="hc2" type="color" value="${esc((d.colors || [])[1] || '#7c3aed')}"></label></div>
+      <div class="cols2"><label class="f"><span class="l">Falling effects</span><input id="hp" value="${esc((d.particles || []).join(' '))}" placeholder="❄️ ✨"><span class="hint">Emojis, separated by spaces. Empty = none. <a href="#" data-pick="hp" style="color:var(--brand);font-weight:600">Add from picker</a></span></label>
+        <label class="f"><span class="l">Amount</span><select id="hden">${[['few', 'A few'], ['normal', 'Normal'], ['lots', 'Lots']].map(([v, l]) => `<option value="${v}" ${(d.density || 'normal') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+      <div class="cols2"><label class="f"><span class="l">Starts (days before)</span><input id="hb" type="number" min="0" max="60" value="${d.before || 0}"></label>
+        <label class="f"><span class="l">Ends (days after)</span><input id="ha" type="number" min="0" max="30" value="${d.after || 0}"></label></div>
+    </div><div class="pv"><div class="box" id="hpv"></div><p class="muted small" style="text-align:center">Preview of the greeting slide</p></div></div>`,
+  { wide: true, footer: '<button class="btn" data-close>Cancel</button><button class="btn primary" id="save">Save</button>' });
+  const $ = (s) => m.el.querySelector(s);
+  const vals = () => ({
+    name: custom ? $('#hn').value.trim() : d.name, greeting: $('#hg').value, subtitle: $('#hs').value, emoji: $('#he').value || '🎉',
+    colors: [$('#hc1').value, $('#hc2').value], particles: graphemes($('#hp').value), density: $('#hden').value,
+    before: Math.max(0, +$('#hb').value || 0), after: Math.max(0, +$('#ha').value || 0),
+  });
+  let pv = null, timer = null;
+  const preview = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const def = { ...d, ...vals() };
+      if (pv && pv._cleanup) pv._cleanup();
+      $('#hpv').innerHTML = '';
+      pv = await renderSlide({ type: 'holiday', content: def }, { property: p, holiday: def });
+      $('#hpv').appendChild(pv);
+    }, 120);
+  };
+  m.el._onclose = () => { if (pv && pv._cleanup) pv._cleanup(); };
+  m.el.addEventListener('input', preview); preview();
+  m.el.addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-pick]'); if (!b) return;
+    ev.preventDefault();
+    const f = $('#' + b.dataset.pick);
+    openEmojiPicker((em) => { f.value = b.dataset.pick === 'hp' ? (f.value.trim() + ' ' + em).trim() : em; preview(); });
+  });
+
+  $('#save').onclick = async (e) => {
+    const v = vals();
+    if (custom && !v.name) return toast('Please name this holiday.', true);
+    if (!v.greeting.trim()) return toast('Please enter a greeting.', true);
+    e.target.disabled = true;
+    try {
+      const cfg = holidayConfig(p.settings);
+      if (custom) {
+        const item = { key: d.key, month: +$('#hm').value, day: Math.min(31, Math.max(1, +$('#hd').value || 1)), enabled: d.enabled !== false, ...v };
+        const exists = cfg.custom.some((c) => c.key === d.key);
+        await saveHolidaySettings({ custom: exists ? cfg.custom.map((c) => (c.key === d.key ? item : c)) : [...cfg.custom, item] });
+      } else {
+        const o = { enabled: (cfg.overrides[d.key] || {}).enabled !== false };
+        for (const k of ['greeting', 'subtitle', 'emoji', 'colors', 'particles', 'density', 'before', 'after']) {
+          const def = k === 'subtitle' ? DEFAULT_SUB : (k === 'density' ? (base[k] || 'normal') : base[k]);
+          if (JSON.stringify(v[k]) !== JSON.stringify(def)) o[k] = v[k];
+        }
+        await saveHolidaySettings({ overrides: { ...cfg.overrides, [d.key]: o } });
+      }
+      toast('Holiday saved'); m.close(); done();
+    } catch (err) { e.target.disabled = false; fail(err); }
+  };
+}
+
 async function tabSettings(main) {
   const p = prop();
   const tzs = (Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles']);
@@ -595,7 +777,7 @@ async function tabSettings(main) {
       <div class="f"><span class="l" style="font-weight:600;font-size:13px;display:block;margin-bottom:5px">Logo</span>
         <div class="drop">${b.logo ? `<img src="${esc(b.logo)}" id="logoimg" alt="">` : '<img id="logoimg" alt="" hidden>'}<input type="file" accept="image/*" id="logofile"><div class="small muted" id="logost">${b.logo ? 'Choose another file to replace' : 'Upload a logo (PNG with transparent background works best)'}</div></div>
         ${b.logo ? '<button class="btn sm" type="button" data-act="rmlogo" style="margin-top:8px">Remove logo</button>' : ''}</div>
-      <label class="check" style="margin:6px 0 18px"><input type="checkbox" name="holiday" ${st.holiday_themes !== false ? 'checked' : ''}> Show automatic holiday greetings &amp; seasonal effects</label>
+      <p class="muted small" style="margin:6px 0 18px">Holiday greetings and seasonal effects are managed in the <b>Holidays</b> tab.</p>
       <div class="row"><button class="btn primary" type="submit">Save settings</button>
         ${isAdmin() ? '<button class="btn danger" type="button" data-act="delprop" style="margin-left:auto">Delete property</button>' : ''}</div>
     </form>`;
@@ -618,7 +800,7 @@ async function tabSettings(main) {
       name: String(f.get('name')).trim(), address: f.get('address') || null, city: f.get('city') || null,
       latitude: num(f.get('latitude')), longitude: num(f.get('longitude')), timezone: tz,
       brand: { primary: f.get('primary'), accent: f.get('accent'), logo },
-      settings: { ...st, units: f.get('units'), holiday_themes: f.get('holiday') === 'on' },
+      settings: { ...st, units: f.get('units') },
     };
     const { data, error } = await sb.from('properties').update(row).eq('id', p.id).select().single();
     if (error) return fail(error);

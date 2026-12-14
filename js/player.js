@@ -1,9 +1,10 @@
 // TV / display player. Uses plain fetch (no SDK) so it stays light on low-power devices.
 
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
-import { renderSlide, holidayParticles } from './render.js';
+import { renderSlide } from './render.js';
 import { zonedParts, scheduleAllows } from './util.js';
-import { currentHoliday } from './holidays.js';
+import { currentHoliday, holidayConfig } from './holidays.js';
+import { emo } from './emoji.js';
 
 const LS_TOKEN = 'signage.token';
 const LS_CACHE = 'signage.cache';
@@ -29,8 +30,8 @@ let layerOn = 0;
 let currentId = null;
 let currentSig = '';
 let started = false;
-let holidayDef = null;
-let particlesEl = null;
+let holidayDef = null;       // active holiday (or null)
+let holidayEffects = false;  // show falling effects behind slides
 
 // ---------- pairing ------------------------------------------------------
 function showPairing(msg) {
@@ -100,23 +101,19 @@ async function pollLoop() {
 }
 
 // ---------- playlist -----------------------------------------------------
-const ctx = () => ({ property: content.property });
+const ctx = () => ({ property: content.property, holiday: holidayEffects ? holidayDef : null });
 
 function buildPlaylist() {
   const p = content.property;
   const parts = zonedParts(new Date(), p.timezone);
   let list = (content.slides || []).filter((s) => scheduleAllows(s, parts));
 
-  const wantHoliday = !p.settings || p.settings.holiday_themes !== false;
-  const h = wantHoliday ? currentHoliday(parts) : null;
-  if (h !== holidayDef) {
-    holidayDef = h;
-    if (particlesEl) particlesEl.remove();
-    particlesEl = h ? holidayParticles(h) : null;
-    if (particlesEl) document.body.appendChild(particlesEl);
-  }
-  if (h) {
-    list = [{ id: 'holiday-' + h.key, type: 'holiday', title: h.name, duration: 8, content: h }, ...list];
+  const cfg = holidayConfig(p.settings);
+  const h = cfg.enabled ? currentHoliday(parts, cfg) : null;
+  holidayDef = h;
+  holidayEffects = !!h && cfg.effects;
+  if (h && cfg.greeting_slide) {
+    list = [{ id: 'holiday-' + h.key, type: 'holiday', title: h.name, duration: cfg.greeting_seconds, content: h }, ...list];
   }
   if (!list.length) list = [{ id: 'idle', type: 'clock', title: 'Clock', duration: 30, content: {} }];
   return list;
@@ -169,9 +166,9 @@ function paintBar(pos) {
   const b = st.list[st.i % st.list.length];
   bar.hidden = false;
   bar.className = `bar ${pos} ${b.style}`;
-  bar.innerHTML = `<div class="ico">${ICONS[b.style] || ''}</div><div class="txt"><span></span></div>`;
+  bar.innerHTML = `<div class="ico">${emo(ICONS[b.style] || '')}</div><div class="txt"><span></span></div>`;
   const txt = bar.querySelector('.txt');
-  txt.firstChild.textContent = b.text;
+  txt.firstChild.innerHTML = emo(b.text);
   requestAnimationFrame(() => {
     const over = txt.firstChild.offsetWidth - txt.clientWidth;
     if (over > 0) {
@@ -194,8 +191,8 @@ function refreshBanners() {
   const emEl = $('emergency');
   if (em) {
     emEl.hidden = false;
-    emEl.innerHTML = '<div class="e-ico">🚨</div><div class="e-title">Important notice</div><div class="e-text"></div>';
-    emEl.querySelector('.e-text').textContent = em.text;
+    emEl.innerHTML = '<div class="e-ico">' + emo('🚨') + '</div><div class="e-title">Important notice</div><div class="e-text"></div>';
+    emEl.querySelector('.e-text').innerHTML = emo(em.text);
   } else {
     emEl.hidden = true;
   }

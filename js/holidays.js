@@ -37,18 +37,68 @@ export const HOLIDAYS = [
   { key: 'christmas',    name: 'Christmas',       greeting: 'Happy Holidays!',        emoji: '🎄', colors: ['#14532d', '#b91c1c'], particles: ['❄️', '✨'], before: 24, after: 1, date: (y) => [y, 11, 25] },
 ];
 
-/** The holiday theme active on a calendar day ({y,m,d}, m is 1-12), or null. */
-export function currentHoliday(parts) {
+// ---------- per-property customisation ---------------------------------
+// settings.holidays = {
+//   enabled, effects, greeting_slide, greeting_seconds,
+//   overrides: { <key>: { enabled, greeting, subtitle, emoji, colors, particles, density, before, after } },
+//   custom:    [ { key, name, month, day, before, after, greeting, subtitle, emoji, colors, particles, density, enabled } ]
+// }
+
+const OVERRIDABLE = ['name', 'greeting', 'subtitle', 'emoji', 'colors', 'particles', 'density', 'before', 'after'];
+
+export function holidayConfig(settings) {
+  const s = settings || {};
+  const h = s.holidays || {};
+  return {
+    enabled: h.enabled !== undefined ? h.enabled : s.holiday_themes !== false,
+    effects: h.effects !== false,
+    greeting_slide: h.greeting_slide !== false,
+    greeting_seconds: h.greeting_seconds || 8,
+    overrides: h.overrides || {},
+    custom: h.custom || [],
+  };
+}
+
+/** Built-in + custom holidays with the property's edits applied. */
+export function holidayList(cfg) {
+  const ov = (cfg && cfg.overrides) || {};
+  const base = HOLIDAYS.map((h) => {
+    const o = ov[h.key] || {};
+    const merged = { ...h, builtin: true, edited: false, enabled: o.enabled !== false };
+    for (const k of OVERRIDABLE) if (o[k] !== undefined) { merged[k] = o[k]; merged.edited = true; }
+    return merged;
+  });
+  const custom = ((cfg && cfg.custom) || []).map((c) => ({
+    density: 'normal', particles: [], before: 0, after: 0, colors: ['#1e3a8a', '#7c3aed'], emoji: '🎉', ...c,
+    builtin: false, enabled: c.enabled !== false, date: (y) => [y, (c.month || 1) - 1, c.day || 1],
+  }));
+  return [...base, ...custom];
+}
+
+/** The holiday active on a calendar day ({y,m,d}, m is 1-12), or null. */
+export function currentHoliday(parts, cfg) {
+  if (cfg && cfg.enabled === false) return null;
   const today = dayNum(parts.y, parts.m - 1, parts.d);
   let best = null, bestDist = Infinity;
   for (const y of [parts.y - 1, parts.y, parts.y + 1]) {
-    for (const h of HOLIDAYS) {
+    for (const h of holidayList(cfg)) {
+      if (!h.enabled) continue;
       const [yy, mm, dd] = h.date(y);
       const n = dayNum(yy, mm, dd);
-      if (today >= n - h.before && today <= n + h.after && Math.abs(n - today) < bestDist) {
+      if (today >= n - (h.before || 0) && today <= n + (h.after || 0) && Math.abs(n - today) < bestDist) {
         best = h; bestDist = Math.abs(n - today);
       }
     }
   }
   return best;
+}
+
+/** Next date (UTC midnight) on which a holiday falls, counting from `parts`. */
+export function nextOccurrence(h, parts) {
+  const today = dayNum(parts.y, parts.m - 1, parts.d);
+  for (const y of [parts.y, parts.y + 1]) {
+    const [yy, mm, dd] = h.date(y);
+    if (dayNum(yy, mm, dd) >= today) return new Date(Date.UTC(yy, mm, dd));
+  }
+  return null;
 }

@@ -4,6 +4,8 @@
 
 import { esc, formatTime, formatDate, weekdayShort } from './util.js';
 import { getWeather, describe } from './weather.js';
+import { elementNode, bgStyle, fillTokens } from './design.js';
+import { emo } from './emoji.js';
 
 export const THEMES = {
   brand: 'Brand colors', midnight: 'Midnight', sunset: 'Sunset',
@@ -11,6 +13,7 @@ export const THEMES = {
 };
 
 export const SLIDE_TYPES = {
+  design:       { label: 'Slide maker',  icon: '🎨', hint: 'Design your own slide: templates, text, photos, shapes, widgets' },
   announcement: { label: 'Announcement', icon: '📣', hint: 'Headline and message with a modern background' },
   image:        { label: 'Image',        icon: '🖼️', hint: 'Full-screen photo or flyer' },
   video:        { label: 'Video',        icon: '🎬', hint: 'Looping video (MP4)' },
@@ -24,6 +27,7 @@ function fit(el) {
     if (!w || !h) return;
     el.style.setProperty('--u', Math.min(w, h) / 100 + 'px');
     el.classList.toggle('portrait', h > w * 1.05);
+    if (el._onresize) el._onresize(w, h);
   };
   if (typeof ResizeObserver !== 'undefined') {
     el._ro = new ResizeObserver(update);
@@ -73,9 +77,9 @@ function announcement(slide, ctx) {
     ${layout !== 'split' ? photo : ''}
     <div class="a-inner">
       <div class="a-text">
-        ${c.kicker ? `<div class="a-kicker">${esc(c.kicker)}</div>` : ''}
-        <h1>${esc(c.heading || slide.title || '')}</h1>
-        ${c.body ? `<p>${esc(c.body)}</p>` : ''}
+        ${c.kicker ? `<div class="a-kicker">${emo(c.kicker)}</div>` : ''}
+        <h1>${emo(c.heading || slide.title || '')}</h1>
+        ${c.body ? `<p>${emo(c.body)}</p>` : ''}
       </div>
       ${layout === 'split' ? (photo || '<div class="a-photo a-photo-empty"></div>') : ''}
     </div>
@@ -91,7 +95,7 @@ function image(slide, ctx) {
   el.innerHTML = `
     <div class="i-blur" style="background-image:url('${url}')"></div>
     <img class="i-img" style="object-fit:${fitMode}" src="${url}" alt="">
-    ${c.caption ? `<div class="i-caption">${esc(c.caption)}</div>` : ''}`;
+    ${c.caption ? `<div class="i-caption">${emo(c.caption)}</div>` : ''}`;
   return el;
 }
 
@@ -141,14 +145,14 @@ async function weather(slide, ctx) {
   const days = wx.days.map((d, i) => {
     const info = describe(d.code, 1);
     const label = i === 0 ? 'Today' : weekdayShort(new Date(d.date + 'T12:00:00Z'), 'UTC');
-    return `<div class="w-day"><b>${esc(label)}</b><i>${info.icon}</i><span>${d.hi}° <em>${d.lo}°</em></span></div>`;
+    return `<div class="w-day"><b>${esc(label)}</b><i>${emo(info.icon)}</i><span>${d.hi}° <em>${d.lo}°</em></span></div>`;
   }).join('');
   el.innerHTML = `
     <div class="deco d1"></div><div class="deco d2"></div>
     <div class="w-wrap">
       <div class="w-main">
-        <div class="w-loc">📍 ${esc(p.city || p.name || 'Local weather')}</div>
-        <div class="w-now"><div class="w-icon">${cur.icon}</div><div class="w-temp">${wx.current.temp}<small>${deg}</small></div></div>
+        <div class="w-loc">${emo('📍 ' + (p.city || p.name || 'Local weather'))}</div>
+        <div class="w-now"><div class="w-icon">${emo(cur.icon)}</div><div class="w-temp">${wx.current.temp}<small>${deg}</small></div></div>
         <div class="w-cond">${esc(cur.label)}</div>
         <div class="w-meta">
           <span>Feels like ${wx.current.feels}°</span><span>Humidity ${wx.current.humidity}%</span><span>Wind ${wx.current.wind} ${spd}</span>
@@ -165,25 +169,52 @@ function holiday(slide, ctx) {
   const c = slide.content || {};
   const el = root('s-holiday', ctx);
   const [c1, c2] = c.colors || ['#1e3a8a', '#7c3aed'];
+  const sub = c.subtitle === undefined ? fillTokens('from everyone at {property}', ctx) : fillTokens(c.subtitle, ctx);
   el.style.background = `linear-gradient(135deg, ${c1}, ${c2})`;
   el.innerHTML = `
     <div class="deco d1"></div><div class="deco d2"></div>
-    <div class="h-wrap"><div class="h-emoji">${esc(c.emoji || '🎉')}</div>
-    <h1>${esc(c.greeting || 'Happy Holidays')}</h1>
-    ${ctx.property && ctx.property.name ? `<p>from everyone at ${esc(ctx.property.name)}</p>` : ''}</div>`;
+    <div class="h-wrap"><div class="h-emoji">${emo(c.emoji || '🎉')}</div>
+    <h1>${emo(fillTokens(c.greeting || 'Happy Holidays', ctx))}</h1>
+    ${sub ? `<p>${emo(sub)}</p>` : ''}</div>`;
   return el;
 }
 
-const BUILDERS = { announcement, image, video, clock, weather, holiday };
+/** A user-built slide from the slide maker. */
+function design(slide, ctx) {
+  const c = slide.content || {};
+  const W = c.w || 1920, H = c.h || 1080;
+  const el = root('s-design', ctx);
+  el.style.background = bgStyle(c.bg);
+  const stage = document.createElement('div');
+  stage.className = 'd-stage';
+  stage.style.width = W + 'px';
+  stage.style.height = H + 'px';
+  for (const e of c.elements || []) stage.appendChild(elementNode(e, ctx, el._timers));
+  el.appendChild(stage);
+  el._onresize = (w, h) => {
+    const s = Math.min(w / W, h / H);
+    stage.style.transform = `translate(${(w - W * s) / 2}px, ${(h - H * s) / 2}px) scale(${s})`;
+  };
+  return el;
+}
+
+const BUILDERS = { announcement, image, video, clock, weather, holiday, design };
 
 export async function renderSlide(slide, ctx) {
   const fn = BUILDERS[slide.type];
+  let el;
   if (!fn) {
-    const el = root('s-announce theme-mono', ctx);
+    el = root('s-announce theme-mono', ctx);
     el.innerHTML = `<div class="a-inner"><div class="a-text"><h1>${esc(slide.title || 'Slide')}</h1></div></div>`;
-    return el;
+  } else {
+    el = await fn(slide, ctx);
   }
-  return fn(slide, ctx);
+  // Seasonal effects sit BEHIND the slide's content (content has a higher z-index).
+  const effectsOff = slide.type === 'design' && slide.content && slide.content.effects && slide.content.effects.holiday === false;
+  if (ctx.holiday && !effectsOff && slide.type !== 'image' && slide.type !== 'video') {
+    el.insertBefore(holidayParticles(ctx.holiday), el.firstChild);
+  }
+  return el;
 }
 
 /** Falling emoji decoration for a holiday theme. */
@@ -192,10 +223,11 @@ export function holidayParticles(holidayDef) {
   wrap.className = 'particles';
   const list = (holidayDef && holidayDef.particles) || [];
   if (!list.length) return wrap;
-  for (let i = 0; i < 14; i++) {
+  const count = { few: 8, normal: 14, lots: 28 }[holidayDef.density || 'normal'] || 14;
+  for (let i = 0; i < count; i++) {
     const s = document.createElement('span');
-    s.textContent = list[i % list.length];
-    s.style.left = Math.round((i / 14) * 100 + Math.random() * 5) + '%';
+    s.innerHTML = emo(list[i % list.length]);
+    s.style.left = Math.round((i / count) * 100 + Math.random() * 5) + '%';
     s.style.animationDuration = 12 + Math.random() * 14 + 's';
     s.style.animationDelay = -Math.random() * 20 + 's';
     s.style.fontSize = 2 + Math.random() * 3 + 'vmin';

@@ -1,0 +1,7 @@
+Emoji artwork in this folder is Twemoji, copyright Twitter, Inc and other contributors
+(maintained at https://github.com/jdecked/twemoji), licensed under CC-BY 4.0:
+https://creativecommons.org/licenses/by/4.0/
+
+It is bundled so that displays render emoji as crisp vector images regardless of the
+device's own emoji font. Files are named by Unicode code point (e.g. 1f384.svg).
+Emoji not found here are loaded on demand from the jsDelivr CDN as a fallback.
