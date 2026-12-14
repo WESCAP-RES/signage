@@ -54,9 +54,9 @@ async function claim(code) {
     token = t;
     $('pair').hidden = true;
     begin();
-  } catch {
+  } catch (e) {
     $('pair-msg').style.color = '#fca5a5';
-    $('pair-msg').textContent = 'Could not reach the server. Check the internet connection.';
+    $('pair-msg').textContent = 'Could not reach the server (' + (e && e.message ? e.message : 'error') + '). Check the internet connection.';
   }
 }
 

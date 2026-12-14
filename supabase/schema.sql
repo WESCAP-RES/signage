@@ -261,10 +261,10 @@ declare pid uuid; code text;
 begin
   select property_id into pid from public.screens where id = p_screen;
   if pid is null or not public.can_manage(pid) then raise exception 'Not allowed'; end if;
-  code := upper(substr(encode(gen_random_bytes(4), 'hex'), 1, 6));
+  code := upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 6));
   update public.screens
-     set token = encode(gen_random_bytes(24), 'hex'), pairing_code = code,
-         claimed_at = null, last_seen = null
+     set token = replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''),
+         pairing_code = code, claimed_at = null, last_seen = null
    where id = p_screen;
   return code;
 end $$;
