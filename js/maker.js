@@ -5,6 +5,7 @@ import { TEMPLATES, BLANKS, blankDesign, templateDesign } from './templates.js';
 import { renderSlide } from './render.js';
 import { esc } from './util.js';
 import { openEmojiPicker } from './emoji.js';
+import { mountRecur } from './recur.js';
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const STUB = { name: 'Your Property', city: 'Your City', brand: { primary: '#2563eb', accent: '#f59e0b' }, timezone: 'America/New_York', settings: { units: 'imperial' } };
@@ -426,6 +427,7 @@ export function openMaker({ design, meta: metaIn, property, holiday, upload, onS
     const loc = (iso) => { if (!iso) return ''; const x = new Date(iso); const p = (n) => String(n).padStart(2, '0'); return `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}T${p(x.getHours())}:${p(x.getMinutes())}`; };
     ov.innerHTML = `<div class="modal"><header><h3>📅 Schedule</h3><button class="x" data-close>&times;</button></header><div class="mb">
       <label class="check" style="margin-bottom:14px"><input type="checkbox" id="s-active" ${meta.active ? 'checked' : ''}> Active</label>
+      <div id="s-recur"></div>
       <div class="cols2"><label class="f"><span class="l">Show from</span><input type="datetime-local" id="s-from" value="${loc(meta.starts_at)}"></label>
       <label class="f"><span class="l">Show until</span><input type="datetime-local" id="s-to" value="${loc(meta.ends_at)}"></label></div>
       <div class="f"><span class="l" style="font-weight:600;font-size:13px;display:block;margin-bottom:6px">Days of week <span class="muted">(none = every day)</span></span>
@@ -434,9 +436,12 @@ export function openMaker({ design, meta: metaIn, property, holiday, upload, onS
       <label class="f"><span class="l">Daily until</span><input type="time" id="s-t2" value="${(meta.end_time || '').slice(0, 5)}"></label></div></div>
       <footer><button class="btn primary" id="s-ok">Done</button></footer></div>`;
     document.body.appendChild(ov);
+    const rec = { recur_type: meta.recur_type || null, recur_from: meta.recur_from || null, recur_to: meta.recur_to || null };
+    mountRecur(ov.querySelector('#s-recur'), rec);
     const close = () => ov.remove();
     ov.addEventListener('click', (e) => { if (e.target === ov || e.target.closest('[data-close]')) close(); });
     ov.querySelector('#s-ok').onclick = () => {
+      meta.recur_type = rec.recur_type; meta.recur_from = rec.recur_from; meta.recur_to = rec.recur_to;
       meta.active = ov.querySelector('#s-active').checked;
       meta.starts_at = ov.querySelector('#s-from').value ? new Date(ov.querySelector('#s-from').value).toISOString() : null;
       meta.ends_at = ov.querySelector('#s-to').value ? new Date(ov.querySelector('#s-to').value).toISOString() : null;

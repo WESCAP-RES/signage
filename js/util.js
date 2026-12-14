@@ -31,8 +31,21 @@ export const weekdayShort = (date, tz) =>
 
 const toMin = (t) => { const [h, m] = String(t).split(':'); return (+h) * 60 + (+m || 0); };
 
-/** Is this slide allowed to show right now (days of week + time-of-day window)? */
+/** Monthly / yearly repeat window (see recur.js). `parts` = calendar parts in the property's time zone. */
+export function recurAllows(item, parts) {
+  if (!item.recur_type || !item.recur_from || !item.recur_to) return true;
+  if (item.recur_type === 'monthly') {
+    const dim = new Date(Date.UTC(parts.y, parts.m, 0)).getUTCDate();   // days in this month
+    const f = Math.min(item.recur_from, dim), t = Math.min(item.recur_to, dim);
+    return f <= t ? parts.d >= f && parts.d <= t : parts.d >= f || parts.d <= t;
+  }
+  const v = parts.m * 100 + parts.d;
+  return item.recur_from <= item.recur_to ? v >= item.recur_from && v <= item.recur_to : v >= item.recur_from || v <= item.recur_to;
+}
+
+/** Is this slide allowed to show right now (repeat window + days of week + time-of-day window)? */
 export function scheduleAllows(item, parts) {
+  if (!recurAllows(item, parts)) return false;
   if (item.days && item.days.length && !item.days.includes(parts.dow)) return false;
   if (item.start_time || item.end_time) {
     const now = parts.h * 60 + parts.mi;

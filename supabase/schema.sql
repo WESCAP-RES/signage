@@ -85,6 +85,13 @@ create table if not exists public.banners (
 create index if not exists slides_property_idx  on public.slides(property_id);
 create index if not exists banners_property_idx on public.banners(property_id);
 alter table public.screens add column if not exists refresh_at timestamptz;   -- set by the dashboard to make a display reload itself
+-- Repeat windows: recur_type 'monthly' (from/to = day 1-31) or 'yearly' (from/to = month*100+day)
+alter table public.slides  add column if not exists recur_type text;
+alter table public.slides  add column if not exists recur_from int;
+alter table public.slides  add column if not exists recur_to   int;
+alter table public.banners add column if not exists recur_type text;
+alter table public.banners add column if not exists recur_from int;
+alter table public.banners add column if not exists recur_to   int;
 create index if not exists screens_property_idx on public.screens(property_id);
 
 -- ---------- Helper functions -----------------------------------------
@@ -300,14 +307,14 @@ begin
     'slides', coalesce((
       select jsonb_agg(to_jsonb(x) order by x.sort_order, x.created_at)
       from (select id, title, type, content, duration, days, start_time, end_time,
-                   sort_order, created_at
+                   recur_type, recur_from, recur_to, sort_order, created_at
               from public.slides
              where active and (property_id = p.id or property_id is null)
                and (starts_at is null or starts_at <= now())
                and (ends_at   is null or ends_at   >= now())) x), '[]'::jsonb),
     'banners', coalesce((
       select jsonb_agg(to_jsonb(b) order by b.created_at)
-      from (select id, text, style, position, emergency, created_at
+      from (select id, text, style, position, emergency, recur_type, recur_from, recur_to, created_at
               from public.banners
              where active and (property_id = p.id or property_id is null)
                and (starts_at is null or starts_at <= now())

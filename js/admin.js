@@ -7,6 +7,7 @@ import { renderSlide, SLIDE_TYPES, THEMES } from './render.js';
 import { geocode } from './weather.js';
 import { openMaker, openTemplateGallery } from './maker.js';
 import { openEmojiPicker, setEmojiStyle } from './emoji.js';
+import { mountRecur, describeRecur } from './recur.js';
 import { HOLIDAYS, holidayConfig, holidayList, currentHoliday, nextOccurrence } from './holidays.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -60,6 +61,7 @@ const hhmm = (t) => (t ? String(t).slice(0, 5) : '');
 function scheduleSummary(s) {
   const bits = [];
   if (s.starts_at || s.ends_at) bits.push(`${fmtDate(s.starts_at) || 'Now'} → ${fmtDate(s.ends_at) || 'No end'}`);
+  if (s.recur_type) bits.push(describeRecur(s));
   if (s.days && s.days.length && s.days.length < 7) bits.push(s.days.map((d) => DAY_NAMES[d]).join(' '));
   if (s.start_time || s.end_time) bits.push(`${hhmm(s.start_time) || '00:00'}–${hhmm(s.end_time) || '24:00'}`);
   return bits.length ? bits.join(' · ') : 'Always';
@@ -335,13 +337,15 @@ function designer(existing) {
   const hol = cfg.enabled && cfg.effects ? currentHoliday(zonedParts(new Date(), p.timezone), cfg) : null;
   const launch = (design) => openMaker({
     design, property: p, holiday: hol, upload: uploadMedia, toast,
-    meta: existing ? { title: existing.title, duration: existing.duration, active: existing.active, starts_at: existing.starts_at, ends_at: existing.ends_at, days: existing.days || [], start_time: existing.start_time, end_time: existing.end_time } : { title: '', duration: 10 },
+    meta: existing ? { title: existing.title, duration: existing.duration, active: existing.active, starts_at: existing.starts_at, ends_at: existing.ends_at, days: existing.days || [], start_time: existing.start_time, end_time: existing.end_time, recur_type: existing.recur_type || null, recur_from: existing.recur_from || null, recur_to: existing.recur_to || null } : { title: '', duration: 10, ...(design && design.recur ? { title: design.recur.title || '', recur_type: design.recur.type, recur_from: design.recur.from, recur_to: design.recur.to } : {}) },
     onSave: async (meta, content) => {
+      delete content.recur;
       const max = Math.max(0, ...S.slides.map((x) => x.sort_order));
       const row = {
         property_id: S.pid === 'global' ? null : S.pid, type: 'design', content, title: meta.title, duration: meta.duration || 10, active: meta.active,
         starts_at: meta.starts_at || null, ends_at: meta.ends_at || null, days: meta.days.length && meta.days.length < 7 ? meta.days : null,
         start_time: meta.start_time || null, end_time: meta.end_time || null,
+        recur_type: meta.recur_type || null, recur_from: meta.recur_type ? meta.recur_from : null, recur_to: meta.recur_type ? meta.recur_to : null,
       };
       const { error } = existing ? await sb.from('slides').update(row).eq('id', existing.id) : await sb.from('slides').insert({ ...row, sort_order: max + 10 });
       if (error) throw error;
@@ -419,7 +423,8 @@ function slideEditor(existing, newType) {
           <label class="f"><span class="l">Seconds on screen</span><input data-f="duration" type="number" min="3" max="600" value="${d.duration}"></label>
           <label class="f"><span class="l">Status</span><label class="check" style="margin-top:8px"><input type="checkbox" data-f="active" ${d.active ? 'checked' : ''}> Active</label></label>
         </div>
-        <details class="adv" ${(d.starts_at || d.ends_at || d.days.length || d.start_time || d.end_time) ? 'open' : ''}><summary>📅 Schedule (optional)</summary>
+        <details class="adv" ${(d.starts_at || d.ends_at || d.days.length || d.start_time || d.end_time || d.recur_type) ? 'open' : ''}><summary>📅 Schedule (optional)</summary>
+          <div id="recurbox"></div>
           <div class="cols2"><label class="f"><span class="l">Show from</span><input type="datetime-local" data-f="starts_at" value="${toLocalInput(d.starts_at)}"></label>
           <label class="f"><span class="l">Show until</span><input type="datetime-local" data-f="ends_at" value="${toLocalInput(d.ends_at)}"></label></div>
           <div class="f"><span class="l" style="font-weight:600;font-size:13px;display:block;margin-bottom:6px">Days of week <span class="muted">(none selected = every day)</span></span>
@@ -448,6 +453,7 @@ function slideEditor(existing, newType) {
   };
   m._cleanup = () => { if (pvEl && pvEl._cleanup) pvEl._cleanup(); };
   el._onclose = m._cleanup;
+  mountRecur(el.querySelector('#recurbox'), d);
   preview();
 
   el.querySelectorAll('[data-orient]').forEach((b) => (b.onclick = () => { box.classList.toggle('portrait', b.dataset.orient === 'port'); preview(); }));
@@ -489,6 +495,7 @@ function slideEditor(existing, newType) {
       starts_at: d.starts_at || null, ends_at: d.ends_at || null,
       days: d.days.length && d.days.length < 7 ? d.days : null,
       start_time: d.start_time || null, end_time: d.end_time || null,
+      recur_type: d.recur_type || null, recur_from: d.recur_type ? d.recur_from : null, recur_to: d.recur_type ? d.recur_to : null,
     };
     const { error } = existing
       ? await sb.from('slides').update(row).eq('id', existing.id)
@@ -538,13 +545,16 @@ function bannerEditor(b, sos = false) {
     <label class="check" style="margin-bottom:14px"><input type="checkbox" id="be" ${d.emergency ? 'checked' : ''}> Emergency — full-screen takeover</label>
     <div class="cols2"><label class="f"><span class="l">Show from (optional)</span><input type="datetime-local" id="b1" value="${toLocalInput(d.starts_at)}"></label>
       <label class="f"><span class="l">Show until (optional)</span><input type="datetime-local" id="b2" value="${toLocalInput(d.ends_at)}"></label></div>
+    <div id="recurbox"></div>
     <label class="check"><input type="checkbox" id="ba" ${d.active ? 'checked' : ''}> Active</label>`,
   { footer: '<button class="btn" data-close>Cancel</button><button class="btn primary" id="save">Save</button>' });
   const $ = (s) => m.el.querySelector(s);
+  mountRecur($('#recurbox'), d);
   $('#save').onclick = async (e) => {
     const text = $('#bt').value.trim(); if (!text) return toast('Please enter a message.', true);
     const row = { property_id: S.pid === 'global' ? null : S.pid, text, style: $('#bs').value, position: $('#bp').value, emergency: $('#be').checked,
-      active: $('#ba').checked, starts_at: fromLocalInput($('#b1').value), ends_at: fromLocalInput($('#b2').value) };
+      active: $('#ba').checked, starts_at: fromLocalInput($('#b1').value), ends_at: fromLocalInput($('#b2').value),
+      recur_type: d.recur_type || null, recur_from: d.recur_type ? d.recur_from : null, recur_to: d.recur_type ? d.recur_to : null };
     e.target.disabled = true;
     const { error } = b ? await sb.from('banners').update(row).eq('id', b.id) : await sb.from('banners').insert(row);
     if (error) { e.target.disabled = false; return fail(error); }

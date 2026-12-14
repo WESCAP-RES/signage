@@ -15,8 +15,8 @@ const mk = (canvas, bg, elements, w = 1920, h = 1080) => ({ canvas, w, h, bg, ef
 // ---------- Reminder templates (rent, inspections, boxes, trash, safety…) -------------
 // Edit the wording/dates in the slide maker after choosing one.
 const REMINDERS = [
-  { id: 'r-rent', name: 'Rent due reminder', emoji: '🏠', color: '#2563eb', label: 'Friendly reminder', title: 'Rent is due on the 1st', body: 'Pay online through the resident portal or drop your payment at the leasing office. Late fees apply after the 5th.', foot: 'Questions? Stop by the leasing office.', cal: { top: 'MONTHLY', big: '1st', sub: 'RENT DUE' } },
-  { id: 'r-late', name: 'Late fee notice', emoji: '⏰', color: '#b91c1c', label: 'Important', title: 'Late fees begin on the 6th', body: 'Rent received after the 5th is subject to a late fee. Pay today through the resident portal to avoid extra charges.', foot: 'Need help? Please talk to the leasing office.', cal: { top: 'MONTHLY', big: '6th', sub: 'LATE FEE STARTS' } },
+  { id: 'r-rent', name: 'Rent due reminder', emoji: '🏠', color: '#2563eb', label: 'Friendly reminder', title: 'Rent is due on the 1st', body: 'Pay online through the resident portal or drop your payment at the leasing office. Late fees apply after the 5th.', foot: 'Questions? Stop by the leasing office.', cal: { top: 'MONTHLY', big: '1st', sub: 'RENT DUE' }, recur: ['monthly', 25, 1] },
+  { id: 'r-late', name: 'Late fee notice', emoji: '⏰', color: '#b91c1c', label: 'Important', title: 'Late fees begin on the 6th', body: 'Rent received after the 5th is subject to a late fee. Pay today through the resident portal to avoid extra charges.', foot: 'Need help? Please talk to the leasing office.', cal: { top: 'MONTHLY', big: '6th', sub: 'LATE FEE STARTS' }, recur: ['monthly', 1, 6] },
   { id: 'r-inspect', name: 'Upcoming unit inspection', emoji: '🔍', color: '#0f766e', label: 'Upcoming inspection', title: 'Unit inspections are coming up', body: 'Our team will enter units between 9 AM and 5 PM. Please clear walkways, secure pets, and keep smoke detectors easy to reach.', foot: 'Need another time? Contact the leasing office.', cal: { top: 'MAR', big: '12', sub: 'TUESDAY' } },
   { id: 'r-pest', name: 'Pest control service', emoji: '🐜', color: '#6d28d9', label: 'Pest control', title: 'Pest control is coming', body: 'Technicians will treat units and common areas. Please clear under sinks and move pet food, dishes and toys.', foot: 'Report pest problems anytime in the resident portal.', cal: { top: 'APR', big: '3', sub: 'THURSDAY' } },
   { id: 'r-boxes', name: 'Break down your boxes', emoji: '📦', color: '#b45309', label: 'Please help', title: 'Please break down your boxes', body: 'Flatten all cardboard before placing it in the recycling dumpster. Full dumpsters get skipped by the hauler, so flat boxes keep our community clean.', foot: 'Thank you for keeping our community tidy!' },
@@ -58,7 +58,10 @@ const remind = (o) => ({
       els.push(C(1230, 170, 560, 560, { fill: '#ffffff', opacity: 0.14 }), C(1290, 230, 440, 440, { fill: '#ffffff', opacity: 0.14 }),
         T(1230, 170, 560, 560, o.emoji, { size: 300, align: 'center', valign: 'middle', lh: 1 }));
     }
-    return mk('landscape', grad(o.color, shade(o.color, -62), 140), els);
+    const d = mk('landscape', grad(o.color, shade(o.color, -62), 140), els);
+    // Suggested repeat window (applied to the slide's schedule when picked; editable afterwards)
+    if (o.recur) d.recur = { type: o.recur[0], from: o.recur[1], to: o.recur[2], title: o.name };
+    return d;
   },
 });
 

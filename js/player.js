@@ -2,7 +2,7 @@
 
 import { SUPABASE_URL, SUPABASE_KEY, APP_VERSION } from './config.js';
 import { renderSlide } from './render.js';
-import { zonedParts, scheduleAllows } from './util.js';
+import { zonedParts, scheduleAllows, recurAllows } from './util.js';
 import { currentHoliday, holidayConfig } from './holidays.js';
 import { emo, setEmojiStyle } from './emoji.js';
 
@@ -207,7 +207,8 @@ function layoutStage() {
 
 function refreshBanners() {
   if (!content) return;
-  const all = content.banners || [];
+  const parts = zonedParts(new Date(), content.property.timezone);
+  const all = (content.banners || []).filter((b) => recurAllows(b, parts));
 
   const em = all.find((b) => b.emergency);
   const emEl = $('emergency');
