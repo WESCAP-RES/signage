@@ -6,7 +6,7 @@ import { esc, safeTz, zonedParts } from './util.js';
 import { renderSlide, SLIDE_TYPES, THEMES } from './render.js';
 import { geocode } from './weather.js';
 import { openMaker, openTemplateGallery } from './maker.js';
-import { openEmojiPicker } from './emoji.js';
+import { openEmojiPicker, setEmojiStyle } from './emoji.js';
 import { HOLIDAYS, holidayConfig, holidayList, currentHoliday, nextOccurrence } from './holidays.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -167,6 +167,7 @@ async function loadProps() {
 function render() {
   if (!S.user) return renderAuth();
   runCleanups();
+  setEmojiStyle(prop() && prop().settings && prop().settings.emoji_style);
   const admin = isAdmin();
   const tabs = [];
   if (S.pid) {
@@ -783,6 +784,7 @@ async function tabSettings(main) {
       <div class="cols3"><label class="f"><span class="l">Primary color</span><input type="color" name="primary" value="${esc(b.primary || '#2563eb')}"></label>
         <label class="f"><span class="l">Accent color</span><input type="color" name="accent" value="${esc(b.accent || '#f59e0b')}"></label>
         <label class="f"><span class="l">Units</span><select name="units">${optList({ imperial: '°F / mph', metric: '°C / km/h' }, st.units || 'imperial')}</select></label></div>
+      <label class="f" style="max-width:360px"><span class="l">Emoji style</span><select name="emoji_style">${optList({ '3d': '3D (Windows 11 style)', flat: 'Flat (simple)' }, st.emoji_style || '3d')}</select></label>
       <div class="f"><span class="l" style="font-weight:600;font-size:13px;display:block;margin-bottom:5px">Logo</span>
         <div class="drop">${b.logo ? `<img src="${esc(b.logo)}" id="logoimg" alt="">` : '<img id="logoimg" alt="" hidden>'}<input type="file" accept="image/*" id="logofile"><div class="small muted" id="logost">${b.logo ? 'Choose another file to replace' : 'Upload a logo (PNG with transparent background works best)'}</div></div>
         ${b.logo ? '<button class="btn sm" type="button" data-act="rmlogo" style="margin-top:8px">Remove logo</button>' : ''}</div>
@@ -809,7 +811,7 @@ async function tabSettings(main) {
       name: String(f.get('name')).trim(), address: f.get('address') || null, city: f.get('city') || null,
       latitude: num(f.get('latitude')), longitude: num(f.get('longitude')), timezone: tz,
       brand: { primary: f.get('primary'), accent: f.get('accent'), logo },
-      settings: { ...st, units: f.get('units') },
+      settings: { ...st, units: f.get('units'), emoji_style: f.get('emoji_style') },
     };
     const { data, error } = await sb.from('properties').update(row).eq('id', p.id).select().single();
     if (error) return fail(error);

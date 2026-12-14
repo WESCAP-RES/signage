@@ -4,7 +4,7 @@ import { SUPABASE_URL, SUPABASE_KEY, APP_VERSION } from './config.js';
 import { renderSlide } from './render.js';
 import { zonedParts, scheduleAllows } from './util.js';
 import { currentHoliday, holidayConfig } from './holidays.js';
-import { emo } from './emoji.js';
+import { emo, setEmojiStyle } from './emoji.js';
 
 const LS_TOKEN = 'signage.token';
 const LS_CACHE = 'signage.cache';
@@ -81,6 +81,7 @@ async function fetchContent() {
       return false;
     }
     content = data;
+    setEmojiStyle(data.property && data.property.settings && data.property.settings.emoji_style);
     try { localStorage.setItem(LS_CACHE, JSON.stringify(data)); } catch { /* storage full */ }
     setOffline(false);
     return true;

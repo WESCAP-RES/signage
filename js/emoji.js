@@ -3,6 +3,7 @@
 // Artwork: Twemoji (CC-BY 4.0) bundled in /assets/emoji, with a CDN fallback for rarely used ones.
 
 const BASE = new URL('../assets/emoji/', import.meta.url).href;
+const BASE3D = new URL('../assets/emoji3d/', import.meta.url).href;
 const CDN = 'https://cdn.jsdelivr.net/gh/jdecked/twemoji@15.1.0/assets/svg/';
 
 const seg = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
@@ -27,9 +28,18 @@ export function emojiFile(g) {
   return cps.filter((c) => keep || c !== 0xfe0f).map((c) => c.toString(16)).join('-');
 }
 
+// '3d' = Microsoft Fluent 3D (the Windows 11 look, bundled in /assets/emoji3d); 'flat' = Twemoji.
+let style = '3d';
+export function setEmojiStyle(s) { style = s === 'flat' ? 'flat' : '3d'; }
+
 function img(g) {
   const f = emojiFile(g);
-  return `<img class="emo" src="${BASE}${f}.svg" alt="${escHtml(g)}" draggable="false" onerror="this.onerror=null;this.src='${CDN}${f}.svg'">`;
+  const flat = `${BASE}${f}.svg`;
+  const cdn = `${CDN}${f}.svg`;
+  // Try the chosen style first, then fall back: local flat -> CDN flat -> the emoji character itself (alt text).
+  const first = style === '3d' ? `${BASE3D}${f}.png` : flat;
+  const rest = style === '3d' ? `${flat}|${cdn}` : cdn;
+  return `<img class="emo" src="${first}" data-f="${rest}" alt="${escHtml(g)}" draggable="false" onerror="var i=this,l=(i.dataset.f||'').split('|'),u=l.shift();i.dataset.f=l.join('|');if(u){i.src=u}else{i.onerror=null}">`;
 }
 
 /** Escape text for HTML and swap every emoji for an image. Safe to assign to innerHTML. */
