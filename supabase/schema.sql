@@ -306,7 +306,7 @@ begin
                and (ends_at   is null or ends_at   >= now())) x), '[]'::jsonb),
     'banners', coalesce((
       select jsonb_agg(to_jsonb(b) order by b.created_at)
-      from (select id, text, style, position, emergency
+      from (select id, text, style, position, emergency, created_at
               from public.banners
              where active and (property_id = p.id or property_id is null)
                and (starts_at is null or starts_at <= now())
