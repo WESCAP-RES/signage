@@ -327,7 +327,8 @@ async function tabReview(main) {
   const [sl, bn, st, ds, db] = await Promise.all([pend('slides'), pend('banners'), sb.from('app_settings').select('value').eq('key', 'moderation').maybeSingle(), done('slides'), done('banners')]);
   if (rid !== S.rid) return;
   for (const r of [sl, bn]) if (r.error) throw r.error;
-  const cfg = { enabled: true, autoApprove: true, autoDeny: true, threshold: 0.9, allowedDomains: [], aiRequired: true, ...((st.data && st.data.value) || {}) };
+  const saved = (st.data && st.data.value) || {};
+  const cfg = { enabled: true, autoApprove: true, autoDeny: true, threshold: 0.9, allowedDomains: [], aiRequired: false, ...saved };
   const items = [...sl.data.map((x) => ({ ...x, _t: 'slides' })), ...bn.data.map((x) => ({ ...x, _t: 'banners' }))].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
   const recent = [...(ds.data || []).map((x) => ({ ...x, _t: 'slides' })), ...(db.data || []).map((x) => ({ ...x, _t: 'banners' }))]
     .sort((a, b) => new Date(b.reviewed_at) - new Date(a.reviewed_at)).slice(0, 15);
@@ -400,8 +401,12 @@ async function tabReview(main) {
   sb.functions.invoke('moderate', { body: { ping: true } }).then(({ data, error }) => {
     const el = document.getElementById('fnstatus'); if (!el) return;
     if (error || !data || !data.ready) { el.className = 'err'; el.innerHTML = '❌ The review function is not set up yet. Until it is, every manager post waits here for you. See <b>README → Post approval</b>.'; }
-    else if (!data.ai) { el.className = 'err'; el.innerHTML = '⚠ The review function is running, but no AI key is set. Posts with photos, and (with the setting above) all posts, will wait here for you. Add the <b>ANTHROPIC_API_KEY</b> secret in Supabase.'; }
-    else { el.className = 'info'; el.innerHTML = `✅ Review function connected. AI reviewer ready (${esc(data.model)}).`; }
+    else if (!data.ai && !data.scanner) { el.className = 'info'; el.innerHTML = '✅ Review function connected, running with <b>built-in rules only</b>: clear text-only posts are checked automatically; photos, videos and anything doubtful wait here for you. Add an <b>OPENAI_API_KEY</b> secret (free scanner) or <b>ANTHROPIC_API_KEY</b> in Supabase to scan photos automatically.'; }
+    else {
+      const who = [data.scanner ? 'free image &amp; text scanner' : '', data.ai ? 'AI reviewer (' + esc(data.model) + ')' : ''].filter(Boolean).join(' + ');
+      el.className = 'info'; el.innerHTML = `✅ Review function connected. Active: ${who}.${data.scanner && !data.ai ? ' It scans photos and wording for explicit, violent or hateful content, but cannot read text inside pictures. Videos and doubtful posts still wait here.' : ''}`;
+      if (!('aiRequired' in saved)) form.aiRequired.checked = true;
+    }
   });
 }
 

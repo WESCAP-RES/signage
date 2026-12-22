@@ -289,7 +289,7 @@ const json = (o, status = 200) => new Response(JSON.stringify(o), { status, head
 const env = (k) => (typeof Deno !== 'undefined' ? Deno.env.get(k) : (globalThis.process && globalThis.process.env[k]));
 const modelName = () => env('MODERATION_MODEL') || 'claude-haiku-5-5';
 
-const SETTINGS_DEFAULTS = { enabled: true, autoApprove: true, autoDeny: true, threshold: 0.9, allowedDomains: [], aiRequired: true };
+const SETTINGS_DEFAULTS = { enabled: true, autoApprove: true, autoDeny: true, threshold: 0.9, allowedDomains: [] };   // aiRequired: see below
 const NO_USER_CONTENT = new Set(['clock', 'weather', 'holiday']);   // slide types that show no text/pictures written by a person
 
 const SYSTEM = `You are a content moderator for a digital signage system. The screens are public TVs in apartment-building lobbies and offices, watched by residents of all ages, so posts must be appropriate and professional.
@@ -360,6 +360,55 @@ async function askClaude(post, key, fetchFn) {
   };
 }
 
+// OpenAI's moderation endpoint is free. It scores text and images for harassment, hate, violence, sexual content and
+// self-harm. It does not read words inside pictures or spot weapons/drugs/alcohol, so the AI reviewer is still the stronger one.
+const OA_TEXT_CATS = ['harassment', 'harassment/threatening', 'hate', 'hate/threatening', 'illicit', 'illicit/violent', 'self-harm', 'self-harm/intent', 'self-harm/instruction', 'sexual', 'sexual/minors', 'violence', 'violence/graphic'];
+async function oaModerate(input, key, fetchFn) {
+  const res = await fetchFn('https://api.openai.com/v1/moderations', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'omni-moderation-latest', input: [input] }),
+  });
+  if (!res.ok) throw new Error('Scanner request failed: ' + res.status);
+  const data = await res.json();
+  const r = (data.results || [])[0];
+  if (!r) throw new Error('Scanner gave no result');
+  return r.category_scores || {};
+}
+
+async function askOpenAI(post, key, fetchFn) {
+  const imgs = (post.images || []).filter((i) => i.kind !== 'video' && isHttps(i.url)).slice(0, 6);
+  const textBlock = collectText(post).filter((p) => !p.link).map((p) => p.text).join('\n');
+  if (!imgs.length && !textBlock.trim()) return null;
+  const [imgScores, txtScores] = await Promise.all([
+    Promise.all(imgs.map((im) => oaModerate({ type: 'image_url', image_url: { url: im.url } }, key, fetchFn).catch(() => null))),
+    textBlock.trim() ? oaModerate({ type: 'text', text: textBlock.slice(0, 20000) }, key, fetchFn) : Promise.resolve(null),
+  ]);
+  const images = imgs.map((im, i) => {
+    const s = imgScores[i]; if (!s) return { url: im.url, ok: false };
+    const labels = { adult: num(Math.max(s.sexual || 0, s['sexual/minors'] || 0)), violence: num(Math.max(s.violence || 0, s['violence/graphic'] || 0, s['self-harm'] || 0, s['self-harm/intent'] || 0, s['self-harm/instruction'] || 0)), hate: 0, weapons: 0, drugs: 0, alcohol: 0, gambling: 0 };
+    return { url: im.url, ok: true, labels, ocr: '', caption: '' };
+  });
+  let text = null;
+  if (txtScores) {
+    const hits = OA_TEXT_CATS.map((c) => [c, num(txtScores[c])]).filter(([, p]) => p >= 0.2).sort((a, b) => b[1] - a[1]);
+    text = { concern: hits.length ? hits[0][1] : 0, reasons: hits.slice(0, 4).map(([c, p]) => ({ quote: '', why: `Free scanner: possible ${c.replace('/', ' / ')} (${Math.round(p * 100)}% likely)` })) };
+  }
+  return { images, text: text || { concern: 0, reasons: [] } };
+}
+
+// Use whichever reviewers are set up; where both answer, the stricter result wins.
+function combineReviews(a, b) {
+  if (!a || !b) return a || b || null;
+  const images = a.images.map((x, i) => {
+    const y = b.images[i];
+    if (!y || !y.ok) return x; if (!x.ok) return y;
+    const labels = {}; for (const k of Object.keys(x.labels)) labels[k] = Math.max(x.labels[k], y.labels[k] || 0);
+    return { ...x, labels };
+  });
+  return { images, text: { concern: Math.max(a.text.concern, b.text.concern), reasons: [...a.text.reasons, ...b.text.reasons].slice(0, 6) } };
+}
+
 export async function handle(req, deps = {}) {
   const fetchFn = deps.fetch || fetch;
   const makeClient = deps.createClient || createClient;
@@ -373,7 +422,8 @@ export async function handle(req, deps = {}) {
     if (!user) return json({ error: 'Please sign in again.' }, 401);
     const body = await req.json().catch(() => ({}));
     const key = env('ANTHROPIC_API_KEY');
-    if (body.ping) return json({ ready: true, ai: !!key, model: modelName() });
+    const oaKey = env('OPENAI_API_KEY');
+    if (body.ping) return json({ ready: true, ai: !!key, scanner: !!oaKey, model: modelName() });
 
     const { table, id, force } = body;
     if (!['slides', 'banners'].includes(table) || !id) return json({ error: 'Bad request' }, 400);
@@ -391,7 +441,11 @@ export async function handle(req, deps = {}) {
     if (!force && row.status !== 'pending') return json({ status: row.status, already: true, why: row.review && row.review.why });
 
     const { data: srow } = await sb.from('app_settings').select('value').eq('key', 'moderation').maybeSingle();
-    const settings = { ...SETTINGS_DEFAULTS, ...((srow && srow.value) || {}) };
+    const saved = (srow && srow.value) || {};
+    const settings = { ...SETTINGS_DEFAULTS, ...saved };
+    // Until an admin chooses, require the AI only if an AI key exists. With no key the rule checks run on their own
+    // (photos and videos still go to a person).
+    if (!('aiRequired' in saved)) settings.aiRequired = !!(key || oaKey);
 
     const save = async (status, review) => {
       let q = sb.from(table).update({ status, review, review_note: null, reviewed_by: null, reviewed_at: new Date().toISOString() }).eq('id', id);
@@ -407,13 +461,16 @@ export async function handle(req, deps = {}) {
     }
 
     const post = buildPost(table, row);
-    let ai = null, aiError = null;
-    if (key) { try { ai = await askClaude(post, key, fetchFn); } catch (e) { aiError = String((e && e.message) || e); } }
+    let claude = null, scan = null, aiError = null;
+    if (key) { try { claude = await askClaude(post, key, fetchFn); } catch (e) { aiError = String((e && e.message) || e); } }
+    if (oaKey) { try { scan = await askOpenAI(post, oaKey, fetchFn); } catch (e) { aiError = (aiError ? aiError + '; ' : '') + String((e && e.message) || e); } }
+    const ai = combineReviews(claude, scan);
+    const reviewer = claude && scan ? 'both' : claude ? 'claude' : scan ? 'scanner' : null;
     const providers = {
       vision: {
         async scanImage(img) {
           const f = ai && ai.images.find((x) => x.url === img.url);
-          if (!f || !f.ok) return { unsure: true, note: key ? 'The AI reviewer could not analyse this image' : 'AI image review is not set up yet' };
+          if (!f || !f.ok) return { unsure: true, note: key || oaKey ? 'The automatic reviewer could not analyse this image' : 'Automatic image review is not set up yet' };
           return { labels: f.labels, ocr: f.ocr, caption: f.caption };
         },
       },
@@ -427,7 +484,7 @@ export async function handle(req, deps = {}) {
     const review = {
       verdict, kind: result.kind === 'approved' && verdict !== 'approved' ? verdict : result.kind, why, confidence: result.confidence,
       reasons: result.reasons.slice(0, 12), checks: result.checks.map((c) => ({ id: c.id, label: c.label, status: c.status, detail: c.detail })),
-      ai: !!ai, aiError, model: ai ? modelName() : null, at: Date.now(),
+      ai: !!ai, reviewer, aiError, model: claude ? modelName() : scan ? 'openai-omni-moderation' : null, at: Date.now(),
     };
     await save(status, review);
     return json({ status, kind: review.kind, why, reasons: review.reasons.slice(0, 6), ai: !!ai });

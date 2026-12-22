@@ -34,7 +34,10 @@ Posts by property managers and editors are checked before they reach the screens
 
 **Setup (once):**
 1. Run `supabase/schema.sql` in the Supabase SQL Editor (adds post statuses and security rules; existing posts stay approved).
-2. Create an Anthropic API key and save it in Supabase as a secret named `ANTHROPIC_API_KEY` (Edge Functions → Secrets). Never put it in the website or this repository.
+2. Add at least one reviewer key as a Supabase secret (Edge Functions → Secrets). Never put keys in the website or this repository.
+   - `OPENAI_API_KEY`: **free** OpenAI moderation scanner for photos and wording (explicit, violent, hateful, self-harm). It cannot read text inside pictures or spot weapons/drugs/alcohol.
+   - `ANTHROPIC_API_KEY`: paid Claude reviewer; stronger (reads text in images, tone, Fair Housing context). Can be used alongside the free scanner; the stricter result wins.
+   - Neither: built-in rules still review text; every photo waits for an admin.
 3. Deploy the function: Supabase → Edge Functions → *Deploy a new function* → name it `moderate` → paste the contents of `supabase/functions/moderate/index.ts` → Deploy. (Leave "Verify JWT" on.)
 4. Open the dashboard → **Review** tab → *Review rules*. It shows whether the function and AI key are connected.
 
