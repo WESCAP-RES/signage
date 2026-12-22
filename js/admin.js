@@ -193,7 +193,7 @@ function render() {
       if (canManage()) tabs.push(['holidays', 'Holidays'], ['settings', 'Settings'], ['team', 'Team']);
     }
   }
-  if (admin) tabs.push(['users', 'All users']);
+  if (admin) tabs.push(['review', 'Review'], ['users', 'All users']);
   if (!tabs.some((t) => t[0] === S.tab)) S.tab = tabs[0] ? tabs[0][0] : 'slides';
 
   const opts = S.props.map((p) => `<option value="${p.id}" ${p.id === S.pid ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
@@ -209,7 +209,7 @@ function render() {
     <span class="who">${esc(S.profile.full_name || S.profile.email)}${admin ? ' · <b>Admin</b>' : ''}</span>
     <button class="btn sm" id="signout">Sign out</button>
   </header>
-  <nav class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === S.tab ? 'on' : ''}">${l}</button>`).join('')}</nav>
+  <nav class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === S.tab ? 'on' : ''}">${l}${k === 'review' && S.reviewCount ? ` <span class="count">${S.reviewCount}</span>` : ''}</button>`).join('')}</nav>
   <main id="main"></main>`;
 
   document.getElementById('signout').onclick = () => sb.auth.signOut();
@@ -219,12 +219,13 @@ function render() {
   };
   app.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; render(); }));
   loadTab();
+  refreshReviewCount();
 }
 
 async function loadTab() {
   runCleanups();
   const main = document.getElementById('main');
-  if (!S.pid && S.tab !== 'users') {
+  if (!S.pid && S.tab !== 'users' && S.tab !== 'review') {
     main.innerHTML = `<div class="empty"><div class="big">🏢</div><b>No properties yet</b><p>${isAdmin()
       ? 'Create your first property to get started.' : 'An administrator needs to add you to a property before you can post content.'}</p>
       ${isAdmin() ? '<button class="btn primary" id="firstprop">Create a property</button>' : ''}</div>`;
@@ -233,7 +234,7 @@ async function loadTab() {
   }
   main.innerHTML = '<div class="loading">Loading…</div>';
   main.onclick = null; main.onsubmit = null; main.onchange = null;
-  const fn = { slides: tabSlides, banners: tabBanners, screens: tabScreens, holidays: tabHolidays, settings: tabSettings, team: tabTeam, users: tabUsers }[S.tab];
+  const fn = { slides: tabSlides, banners: tabBanners, screens: tabScreens, holidays: tabHolidays, settings: tabSettings, team: tabTeam, users: tabUsers, review: tabReview }[S.tab];
   try { await fn(main); } catch (e) { fail(e); }
 }
 
@@ -262,6 +263,146 @@ async function newProperty() {
   m.el.querySelector('#npgo').onclick = go;
   m.el.querySelector('#npn').onkeydown = (e) => { if (e.key === 'Enter') go(); };
   m.el.querySelector('#npn').focus();
+}
+
+// ---------- approval -------------------------------------------------------
+// Posts by non-admins start as 'pending'; the `moderate` Edge Function approves, denies, or sends them to an admin.
+const STATUS = { pending: ['Being checked…', 'warn'], review: ['Waiting for admin approval', 'warn'], denied: ['Not approved', 'bad'] };
+const statusChip = (r) => (r.status && r.status !== 'approved' && STATUS[r.status]
+  ? `<button class="badge ${STATUS[r.status][1]} chip" data-act="why" data-id="${r.id}" title="Click for details">${STATUS[r.status][0]} ›</button>` : '');
+
+async function saveRow(table, row, existing) {
+  const q = existing ? sb.from(table).update(row).eq('id', existing.id) : sb.from(table).insert(row);
+  const { data, error } = await q.select('id').single();
+  return { error, id: data && data.id };
+}
+
+async function submitForReview(table, id) {
+  if (isAdmin() || !id) return;          // administrators' posts go live straight away
+  try {
+    const { data, error } = await sb.functions.invoke('moderate', { body: { table, id } });
+    if (error || !data || data.error) throw new Error((data && data.error) || (error && error.message) || 'unavailable');
+    if (data.already) { /* nothing changed that needs review */ }
+    else toast(data.status === 'approved' ? '✅ Approved and live on your screens'
+      : data.status === 'denied' ? '⛔ Not approved: ' + (data.why || 'open the post to see why')
+      : '🟡 Sent to an administrator for review', data.status === 'denied');
+  } catch { toast('Saved. An administrator will review it before it goes live.'); }
+  if (S.tab === 'slides' || S.tab === 'banners') loadTab();
+}
+
+function showReview(row) {
+  const rv = row.review || {};
+  const reasons = (rv.reasons || []).map((r) => `<li><span class="dot ${r.severity}"></span><span><b>${esc(r.check)}:</b> ${esc(r.text)}${r.quote ? ` <span class="q">${esc(String(r.quote).slice(0, 50))}</span>` : ''}</span></li>`).join('');
+  const head = { pending: 'This post is being checked.', review: 'This post is waiting for an administrator to approve it. It is not on the screens yet.', denied: 'This post was not approved, so it is not on the screens.', approved: 'This post is live.' }[row.status] || '';
+  const m = openModal('Approval status', `
+    <p><b>${esc(head)}</b></p>
+    ${rv.why ? `<p class="muted">${esc(rv.why)}</p>` : ''}
+    ${row.review_note ? `<div class="info"><b>Note from the administrator:</b> ${esc(row.review_note)}</div>` : ''}
+    ${reasons ? `<ul class="reasons">${reasons}</ul>` : ''}
+    ${row.status === 'denied' || row.status === 'review' ? '<p class="muted small">To fix it, edit the post and save. It will be checked again automatically.</p>' : ''}`,
+  { footer: '<button class="btn primary" data-close>OK</button>' });
+  return m;
+}
+
+let reviewCountBusy = false;
+async function refreshReviewCount() {
+  if (!isAdmin() || reviewCountBusy) return;
+  reviewCountBusy = true;
+  try {
+    const q = (t) => sb.from(t).select('id', { count: 'exact', head: true }).in('status', ['pending', 'review']);
+    const [a, b] = await Promise.all([q('slides'), q('banners')]);
+    const n = (a.count || 0) + (b.count || 0);
+    S.reviewCount = n;
+    const btn = document.querySelector('[data-tab="review"]');
+    if (btn) btn.innerHTML = 'Review' + (n ? ` <span class="count">${n}</span>` : '');
+  } catch { /* approval columns not set up yet */ } finally { reviewCountBusy = false; }
+}
+
+const agoText = (iso) => { const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
+
+async function tabReview(main) {
+  const rid = ++S.rid;
+  const pend = (t) => sb.from(t).select('*').in('status', ['pending', 'review']).order('created_at', { ascending: false });
+  const done = (t) => sb.from(t).select('*').in('status', ['approved', 'denied']).not('reviewed_at', 'is', null).order('reviewed_at', { ascending: false }).limit(12);
+  const [sl, bn, st, ds, db] = await Promise.all([pend('slides'), pend('banners'), sb.from('app_settings').select('value').eq('key', 'moderation').maybeSingle(), done('slides'), done('banners')]);
+  if (rid !== S.rid) return;
+  for (const r of [sl, bn]) if (r.error) throw r.error;
+  const cfg = { enabled: true, autoApprove: true, autoDeny: true, threshold: 0.9, allowedDomains: [], aiRequired: true, ...((st.data && st.data.value) || {}) };
+  const items = [...sl.data.map((x) => ({ ...x, _t: 'slides' })), ...bn.data.map((x) => ({ ...x, _t: 'banners' }))].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  const recent = [...(ds.data || []).map((x) => ({ ...x, _t: 'slides' })), ...(db.data || []).map((x) => ({ ...x, _t: 'banners' }))]
+    .sort((a, b) => new Date(b.reviewed_at) - new Date(a.reviewed_at)).slice(0, 15);
+  const ids = [...new Set(items.map((x) => x.created_by).filter(Boolean))];
+  const { data: people } = ids.length ? await sb.from('profiles').select('id,full_name,email').in('id', ids) : { data: [] };
+  const who = (id) => { const p = (people || []).find((x) => x.id === id); return p ? (p.full_name || p.email) : 'Unknown'; };
+  const where = (r) => (r.property_id ? (S.props.find((p) => p.id === r.property_id) || { name: 'a property' }).name : 'All properties');
+  const reasonList = (r) => ((r.review && r.review.reasons) || []).map((x) => `<li><span class="dot ${x.severity}"></span><span><b>${esc(x.check)}:</b> ${esc(x.text)}${x.quote ? ` <span class="q">${esc(String(x.quote).slice(0, 50))}</span>` : ''}</span></li>`).join('');
+
+  main.innerHTML = `
+    <div class="bar-row"><div><h2>Review</h2><p class="muted">Posts from property managers and editors are checked automatically. Only the ones the system is <b>unsure</b> about wait here. Clear approvals go live and clear problems are denied without bothering you.</p></div></div>
+    <div class="card pad" style="margin-bottom:18px"><details><summary style="cursor:pointer;font-weight:700">⚙ Review rules</summary>
+      <div id="fnstatus" class="info" style="margin:12px 0">Checking the review function…</div>
+      <form id="rvset"><div class="cols2">
+        <div><label class="check"><input type="checkbox" name="enabled" ${cfg.enabled ? 'checked' : ''}> Review posts from managers and editors <span class="muted">(off = they go live immediately)</span></label>
+          <label class="check"><input type="checkbox" name="autoApprove" ${cfg.autoApprove ? 'checked' : ''}> Auto-approve posts that are clearly fine</label>
+          <label class="check"><input type="checkbox" name="autoDeny" ${cfg.autoDeny ? 'checked' : ''}> Auto-deny posts that are clearly not OK</label>
+          <label class="check"><input type="checkbox" name="aiRequired" ${cfg.aiRequired ? 'checked' : ''}> Only auto-approve when the AI reviewer has read the post</label></div>
+        <div><label class="f"><span class="l">Confidence needed to auto-approve: <b id="thv">${Math.round(cfg.threshold * 100)}%</b></span><input type="range" name="threshold" min="50" max="99" value="${Math.round(cfg.threshold * 100)}" style="width:100%"></label>
+          <label class="f"><span class="l">Trusted link domains (comma separated)</span><input name="domains" value="${esc((cfg.allowedDomains || []).join(', '))}" placeholder="yourcompany.com, yourproperty.com"></label></div></div>
+        <button class="btn primary" type="submit">Save rules</button></form></details></div>
+    <h3 style="margin:0 0 8px">Needs your decision (${items.length})</h3>
+    ${items.length ? `<div class="rvgrid">${items.map((r) => `<div class="card pad rvitem" data-card="${r.id}">
+        ${r._t === 'slides' ? `<div class="thumb" data-pv="${r.id}"></div>` : `<div class="banner-item" style="margin:0 0 10px"><div class="swatch sw-${r.emergency ? 'urgent' : r.style}"></div><div class="t"><b>${r.emergency ? '🚨 ' : ''}${esc(r.text)}</b><span class="muted small">${r.emergency ? 'Emergency alert (full screen)' : 'Banner'}</span></div></div>`}
+        <b>${esc(r._t === 'slides' ? r.title : 'Banner')}</b>
+        <div class="muted small">${esc(who(r.created_by))} · ${esc(where(r))} · ${agoText(r.created_at)}</div>
+        <div class="small" style="margin-top:6px"><b>Why it's here:</b> ${esc(r.status === 'pending' ? 'The automatic review did not finish, so it needs a person (or press Re-run).' : (r.review && r.review.why) || 'Needs a decision')}</div>
+        ${reasonList(r) ? `<ul class="reasons">${reasonList(r)}</ul>` : ''}
+        <div class="row" style="margin-top:10px"><input data-note placeholder="Note to the author (optional)" style="flex:1;min-width:150px">
+          <button class="btn ok" data-act="approve" data-t="${r._t}" data-id="${r.id}">Approve & post</button>
+          <button class="btn danger" data-act="deny" data-t="${r._t}" data-id="${r.id}">Deny</button>
+          <button class="btn sm" data-act="rerun" data-t="${r._t}" data-id="${r.id}" title="Run the automatic review again">Re-run</button></div></div>`).join('')}</div>`
+    : '<div class="empty"><div class="big">🎉</div><b>Nothing waiting</b><p>New posts from managers show up here only when the system is unsure about them.</p></div>'}
+    <h3 style="margin:24px 0 8px">Recent decisions</h3>
+    ${recent.length ? `<table><thead><tr><th>Post</th><th>Decision</th><th>By</th><th>Reason</th><th>When</th><th></th></tr></thead><tbody>${recent.map((r) => `<tr>
+      <td><b>${esc(r._t === 'slides' ? r.title : r.text.slice(0, 60))}</b><div class="muted small">${esc(where(r))}</div></td>
+      <td><span class="badge ${r.status === 'approved' ? 'ok' : 'bad'}">${r.status === 'approved' ? 'Approved' : 'Denied'}</span></td>
+      <td class="small">${r.reviewed_by ? 'Administrator' : 'Auto-review'}</td><td class="small">${esc(r.review_note || (r.review && r.review.why) || '')}</td>
+      <td class="small">${agoText(r.reviewed_at)}</td><td style="text-align:right"><button class="btn sm" data-act="reopen" data-t="${r._t}" data-id="${r.id}">Send back to queue</button></td></tr>`).join('')}</tbody></table>`
+    : '<p class="muted">No decisions yet.</p>'}`;
+
+  for (const r of items) if (r._t === 'slides') mountSlide(main.querySelector(`[data-pv="${r.id}"]`), r);
+
+  const decide = async (t, id, status, btn) => {
+    const note = btn.closest('[data-card]').querySelector('[data-note]').value.trim() || null;
+    const { error } = await sb.from(t).update({ status, review_note: note }).eq('id', id); if (error) throw error;
+    toast(status === 'approved' ? 'Approved. It is live on the screens' : 'Denied. The author can see why'); await refreshReviewCount(); loadTab();
+  };
+  delegate(main, {
+    approve: (id, b) => decide(b.dataset.t, id, 'approved', b),
+    deny: (id, b) => decide(b.dataset.t, id, 'denied', b),
+    rerun: async (id, b) => {
+      b.disabled = true; toast('Re-running the review…');
+      const { data, error } = await sb.functions.invoke('moderate', { body: { table: b.dataset.t, id, force: true } });
+      if (error || !data || data.error) { b.disabled = false; throw new Error((data && data.error) || (error && error.message) || 'The review function is not available'); }
+      toast('Review finished: ' + data.status); await refreshReviewCount(); loadTab();
+    },
+    reopen: async (id, b) => { const { error } = await sb.from(b.dataset.t).update({ status: 'review', review_note: null }).eq('id', id); if (error) throw error; toast('Sent back to the queue'); await refreshReviewCount(); loadTab(); },
+  });
+
+  const form = document.getElementById('rvset');
+  form.threshold.oninput = () => (document.getElementById('thv').textContent = form.threshold.value + '%');
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const value = { enabled: form.enabled.checked, autoApprove: form.autoApprove.checked, autoDeny: form.autoDeny.checked, aiRequired: form.aiRequired.checked,
+      threshold: form.threshold.value / 100, allowedDomains: form.domains.value.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean) };
+    const { error } = await sb.from('app_settings').upsert({ key: 'moderation', value, updated_at: new Date().toISOString() });
+    if (error) return fail(error); toast('Review rules saved');
+  };
+  sb.functions.invoke('moderate', { body: { ping: true } }).then(({ data, error }) => {
+    const el = document.getElementById('fnstatus'); if (!el) return;
+    if (error || !data || !data.ready) { el.className = 'err'; el.innerHTML = '❌ The review function is not set up yet. Until it is, every manager post waits here for you. See <b>README → Post approval</b>.'; }
+    else if (!data.ai) { el.className = 'err'; el.innerHTML = '⚠ The review function is running, but no AI key is set. Posts with photos, and (with the setting above) all posts, will wait here for you. Add the <b>ANTHROPIC_API_KEY</b> secret in Supabase.'; }
+    else { el.className = 'info'; el.innerHTML = `✅ Review function connected. AI reviewer ready (${esc(data.model)}).`; }
+  });
 }
 
 // ---------- slides -------------------------------------------------------
@@ -293,7 +434,7 @@ async function tabSlides(main) {
         <div class="thumb"></div>
         <div class="body"><div class="title">${esc(s.title)}</div>
           <div class="meta"><span>${t.icon} ${esc(t.label)}</span><span>⏱ ${s.duration}s</span><span>📅 ${esc(scheduleSummary(s))}</span>
-          ${s.active ? '' : '<span class="badge warn">Paused</span>'}</div></div>
+          ${s.active ? '' : '<span class="badge warn">Paused</span>'}${statusChip(s)}</div></div>
         <div class="acts">
           <button class="btn sm" data-act="up" data-id="${s.id}" ${i === 0 ? 'disabled' : ''} title="Move earlier">↑</button>
           <button class="btn sm" data-act="down" data-id="${s.id}" ${i === data.length - 1 ? 'disabled' : ''} title="Move later">↓</button>
@@ -319,14 +460,15 @@ async function tabSlides(main) {
   delegate(main, {
     new: () => slideTypePicker(),
     edit: (id) => (byId(id).type === 'design' ? designer(byId(id)) : slideEditor(byId(id))),
+    why: (id) => showReview(byId(id)),
     up: (id) => move(id, -1),
     down: (id) => move(id, 1),
     toggle: async (id) => { const s = byId(id); const { error } = await sb.from('slides').update({ active: !s.active }).eq('id', id); if (error) throw error; loadTab(); },
     dup: async (id) => {
       const s = byId(id); const max = Math.max(0, ...S.slides.map((x) => x.sort_order));
-      const { id: _i, created_at, updated_at, created_by, ...rest } = s;
-      const { error } = await sb.from('slides').insert({ ...rest, title: s.title + ' (copy)', sort_order: max + 10 });
-      if (error) throw error; toast('Slide copied'); loadTab();
+      const { id: _i, created_at, updated_at, created_by, status, review, review_note, reviewed_by, reviewed_at, ...rest } = s;
+      const { error, id: newId } = await saveRow('slides', { ...rest, title: s.title + ' (copy)', sort_order: max + 10 }, null);
+      if (error) throw error; toast('Slide copied'); loadTab(); submitForReview('slides', newId);
     },
     del: async (id) => {
       if (!confirm('Delete this slide? This cannot be undone.')) return;
@@ -361,9 +503,9 @@ function designer(existing) {
         start_time: meta.start_time || null, end_time: meta.end_time || null,
         recur_type: meta.recur_type || null, recur_from: meta.recur_type ? meta.recur_from : null, recur_to: meta.recur_type ? meta.recur_to : null,
       };
-      const { error } = existing ? await sb.from('slides').update(row).eq('id', existing.id) : await sb.from('slides').insert({ ...row, sort_order: max + 10 });
+      const { error, id } = await saveRow('slides', existing ? row : { ...row, sort_order: max + 10 }, existing);
       if (error) throw error;
-      toast('Slide saved'); loadTab();
+      toast(isAdmin() ? 'Slide saved' : 'Slide saved. Checking it now…'); loadTab(); submitForReview('slides', id);
     },
   });
   if (existing) launch(existing.content); else openTemplateGallery({ property: p, onPick: launch });
@@ -511,11 +653,9 @@ function slideEditor(existing, newType) {
       start_time: d.start_time || null, end_time: d.end_time || null,
       recur_type: d.recur_type || null, recur_from: d.recur_type ? d.recur_from : null, recur_to: d.recur_type ? d.recur_to : null,
     };
-    const { error } = existing
-      ? await sb.from('slides').update(row).eq('id', existing.id)
-      : await sb.from('slides').insert({ ...row, sort_order: max + 10 });
+    const { error, id } = await saveRow('slides', existing ? row : { ...row, sort_order: max + 10 }, existing);
     if (error) { e.target.disabled = false; return fail(error); }
-    toast('Slide saved'); m.close(); loadTab();
+    toast(isAdmin() ? 'Slide saved' : 'Slide saved. Checking it now…'); m.close(); loadTab(); submitForReview('slides', id);
   };
 }
 
@@ -536,14 +676,14 @@ async function tabBanners(main) {
     ${data.length ? data.map((b) => `
       <div class="banner-item" style="${b.active ? '' : 'opacity:.55'}"><div class="swatch sw-${b.emergency ? 'urgent' : b.style}"></div>
         <div class="t"><b>${b.emergency ? '🚨 ' : ''}${esc(b.text)}</b>
-          <span class="muted small">${b.emergency ? 'Full-screen emergency' : esc(b.position === 'top' ? 'Top bar' : 'Bottom bar')} · ${esc(scheduleSummary(b))}${b.active ? '' : ' · Paused'}</span></div>
+          <span class="muted small">${b.emergency ? 'Full-screen emergency' : esc(b.position === 'top' ? 'Top bar' : 'Bottom bar')} · ${esc(scheduleSummary(b))}${b.active ? '' : ' · Paused'} ${statusChip(b)}</span></div>
         <button class="btn sm" data-act="edit" data-id="${b.id}">Edit</button>
         <button class="btn sm" data-act="toggle" data-id="${b.id}">${b.active ? 'Turn off' : 'Turn on'}</button>
         <button class="btn sm danger" data-act="del" data-id="${b.id}">Delete</button></div>`).join('')
     : '<div class="empty"><div class="big">📌</div><b>No banners</b><p>Add a persistent banner for things like office hours or reminders.</p></div>'}`;
   const byId = (id) => S.banners.find((x) => x.id === id);
   delegate(main, {
-    new: () => bannerEditor(null), sos: () => bannerEditor(null, true), edit: (id) => bannerEditor(byId(id)),
+    new: () => bannerEditor(null), sos: () => bannerEditor(null, true), edit: (id) => bannerEditor(byId(id)), why: (id) => showReview(byId(id)),
     toggle: async (id) => { const { error } = await sb.from('banners').update({ active: !byId(id).active }).eq('id', id); if (error) throw error; loadTab(); },
     del: async (id) => { if (!confirm('Delete this banner?')) return; const { error } = await sb.from('banners').delete().eq('id', id); if (error) throw error; loadTab(); },
   });
@@ -570,9 +710,9 @@ function bannerEditor(b, sos = false) {
       active: $('#ba').checked, starts_at: fromLocalInput($('#b1').value), ends_at: fromLocalInput($('#b2').value),
       recur_type: d.recur_type || null, recur_from: d.recur_type ? d.recur_from : null, recur_to: d.recur_type ? d.recur_to : null };
     e.target.disabled = true;
-    const { error } = b ? await sb.from('banners').update(row).eq('id', b.id) : await sb.from('banners').insert(row);
+    const { error, id } = await saveRow('banners', row, b);
     if (error) { e.target.disabled = false; return fail(error); }
-    toast('Banner saved'); m.close(); loadTab();
+    toast(isAdmin() ? 'Banner saved' : 'Banner saved. Checking it now…'); m.close(); loadTab(); submitForReview('banners', id);
   };
 }
 

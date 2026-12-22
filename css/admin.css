@@ -115,3 +115,16 @@ details.adv[open] summary{margin-bottom:12px}
 .emoji-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(46px,1fr));gap:4px}
 .emoji-grid button{font-size:28px;border:1px solid var(--line);background:#fff;border-radius:9px;padding:6px;cursor:pointer;line-height:1}
 .emoji-grid button:hover{border-color:var(--brand);background:#eff6ff}
+
+/* ---- post approval ---- */
+nav.tabs .count{background:#f59e0b;color:#fff;border-radius:99px;padding:0 7px;font-size:11px;margin-left:4px;vertical-align:1px}
+.badge.bad{background:#fee2e2;color:#b91c1c}
+button.chip{border:0;cursor:pointer;font:inherit;font-size:11px;font-weight:700}
+.rvgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(440px,1fr));gap:16px}
+.rvitem .thumb{position:relative;aspect-ratio:16/9;overflow:hidden;border-radius:10px;margin-bottom:10px;background:#0f172a}
+.reasons{list-style:none;margin:8px 0 0;padding:0}
+.reasons li{display:flex;gap:8px;padding:5px 0;border-top:1px solid rgba(0,0,0,.07);font-size:13px}
+.reasons .dot{width:9px;height:9px;border-radius:50%;margin-top:5px;flex:none}
+.reasons .dot.fail{background:#dc2626}.reasons .dot.warn{background:#d97706}
+.reasons .q{display:inline-block;background:rgba(0,0,0,.07);border-radius:5px;padding:0 6px;font-size:12px;margin-left:4px}
+.btn.ok{background:#15803d;border-color:#15803d;color:#fff}

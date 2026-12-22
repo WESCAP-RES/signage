@@ -45,7 +45,7 @@ const remind = (o) => ({
       T(120, 150, o.label.length * 24 + 90, 64, o.label, { size: 30, weight: 800, upper: true, ls: 5, color: '#111827', fill: acc, align: 'center', valign: 'middle', radius: 40 }),
       T(120, 250, 1040, 360, o.title, { size: o.title.length > 34 ? 92 : 108, weight: 800, lh: 1.04 }),
       T(120, 640, 1040, 280, o.body, { size: o.body.length > 150 ? 38 : 44, weight: 400, lh: 1.4, color: '#e2e8f0' }),
-      T(120, 960, 1100, 50, o.foot || '{property}', { size: 30, weight: 600, opacity: 0.8 }),
+      T(120, 960, 1100, 50, o.foot || '{property}', { size: 30, weight: 600, opacity: 0.95 }),
     ];
     if (o.cal) {
       els.push(
@@ -83,7 +83,7 @@ const CORE = [
     T(790, 620, 1020, 300, '5:00 PM – 8:00 PM\nClubhouse Patio\nFood, music & games for everyone', { size: 46, weight: 500, lh: 1.55, color: '#e2e8f0' }),
     T(790, 960, 1000, 50, '{property}', { size: 30, weight: 600, opacity: 0.7 })]) },
 
-  { id: 'welcome', name: 'Welcome', category: 'General', make: (b) => mk('landscape', grad(b.primary, b.accent, 135), [
+  { id: 'welcome', name: 'Welcome', category: 'General', make: (b) => mk('landscape', grad(b.primary, shade(b.primary, -45), 135), [
     C(-300, -300, 900, 900, { fill: '#ffffff', opacity: 0.1 }), C(1400, 600, 800, 800, { fill: '#ffffff', opacity: 0.08 }),
     T(0, 240, 1920, 230, 'Welcome', { size: 220, weight: 800, align: 'center', shadow: true }),
     T(0, 480, 1920, 120, '{property}', { size: 84, weight: 600, align: 'center' }),

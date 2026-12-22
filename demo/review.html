@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Approval system demo</title>
+<link rel="stylesheet" href="../css/slides.css">
+<link rel="stylesheet" href="review.css">
+</head>
+<body>
+<header class="top">
+  <h1>📋 Post approval demo</h1>
+  <span class="pill">Demo only: nothing here touches your real slides or database</span>
+  <span class="sp"></span>
+  <button id="reset" class="btn sm">Reset demo</button>
+</header>
+<nav class="tabs" id="tabs">
+  <button data-tab="submit" class="on">1 · Manager submits a post</button>
+  <button data-tab="queue">2 · Admin review queue <span class="count" id="qcount" hidden>0</span></button>
+  <button data-tab="live">3 · Live on screens</button>
+  <button data-tab="how">4 · How it works</button>
+</nav>
+<main id="main"></main>
+<script type="module" src="review.js"></script>
+</body>
+</html>

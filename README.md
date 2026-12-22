@@ -24,6 +24,26 @@ Web-based digital signage for properties and offices. Hosted on GitHub Pages, wi
 - **Emoji** are drawn from bundled vector images (`assets/emoji`, Twemoji, CC-BY 4.0) instead of the device's emoji
   font, so they are sharp on every TV browser.
 
+## Post approval
+
+Posts by property managers and editors are checked before they reach the screens. Administrators' posts go live immediately.
+
+- **approved**: every check clearly passed, so it is live. **denied**: clearly not OK. **review**: the system is unsure, so an admin decides (Review tab).
+- Checks: text safety (profanity, threats, scams, Fair Housing wording, private info), image safety and text inside images, links/QR codes, wording and spelling, design readability (contrast, size, overflow), and an AI reading of tone and context.
+- Emergency alerts and videos from managers always wait for an admin. If the AI is unavailable, nothing is auto-approved.
+
+**Setup (once):**
+1. Run `supabase/schema.sql` in the Supabase SQL Editor (adds post statuses and security rules; existing posts stay approved).
+2. Create an Anthropic API key and save it in Supabase as a secret named `ANTHROPIC_API_KEY` (Edge Functions → Secrets). Never put it in the website or this repository.
+3. Deploy the function: Supabase → Edge Functions → *Deploy a new function* → name it `moderate` → paste the contents of `supabase/functions/moderate/index.ts` → Deploy. (Leave "Verify JWT" on.)
+4. Open the dashboard → **Review** tab → *Review rules*. It shows whether the function and AI key are connected.
+
+Optional secret `MODERATION_MODEL` changes the AI model (default `claude-haiku-5-5`).
+`supabase/functions/moderate/index.ts` is generated: after editing `js/review.js` or `tools/moderate.handler.js`, run `node tools/build-moderate.mjs` and paste it again.
+Try it without any setup at `/demo/review.html`.
+
+Emoji artwork is Microsoft Fluent Emoji (MIT) and Twemoji (CC-BY 4.0).
+
 ## Notes
 
 - The publishable key in `js/config.js` is meant to be public. Never commit the `service_role` key or database password.

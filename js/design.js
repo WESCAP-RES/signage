@@ -38,12 +38,15 @@ export function shade(hex, pct) {
 }
 export const hex6 = (c) => { const m = /^#([0-9a-f]{6})/i.exec(c || ''); return m ? '#' + m[1].toLowerCase() : '#000000'; };
 
+// Make an address safe inside url("..."), without re-encoding what is already encoded (%20, data: URLs).
+const cssUrl = (u) => String(u).replace(/["\\\n\r]/g, (c) => encodeURIComponent(c));
+
 export function bgStyle(bg) {
   bg = bg || {};
   if (bg.type === 'gradient') return `linear-gradient(${bg.angle ?? 135}deg, ${bg.c1 || '#2563eb'}, ${bg.c2 || '#0b1220'})`;
   if (bg.type === 'image' && bg.image) {
     const d = bg.dim ?? 0.35;
-    return `linear-gradient(rgba(0,0,0,${d}),rgba(0,0,0,${d})), url("${encodeURI(bg.image)}") center/cover no-repeat`;
+    return `linear-gradient(rgba(0,0,0,${d}),rgba(0,0,0,${d})), url("${cssUrl(bg.image)}") center/cover no-repeat`;
   }
   return bg.color || '#0f172a';
 }
@@ -112,7 +115,7 @@ function imageNode(n, e, opts) {
   const s = n.style;
   s.borderRadius = (e.radius || 0) + 'px';
   if (e.url) {
-    s.backgroundImage = `url("${encodeURI(e.url)}")`;
+    s.backgroundImage = `url("${cssUrl(e.url)}")`;
     s.backgroundSize = e.fit === 'contain' ? 'contain' : 'cover';
     s.backgroundPosition = 'center'; s.backgroundRepeat = 'no-repeat';
   } else if (opts.editor) {

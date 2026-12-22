@@ -277,6 +277,106 @@ begin
   return code;
 end $$;
 
+-- ---------- Post approval ----------------------------------------------
+-- Every slide/banner has a status. Posts by administrators go live immediately.
+-- Posts by anyone else start as 'pending' and are checked by the `moderate` Edge Function:
+--   approved = live on screens   review = waiting for an admin   denied = rejected   pending = not checked yet
+-- Existing posts stay 'approved'.
+
+alter table public.slides  add column if not exists status text not null default 'approved';
+alter table public.slides  add column if not exists review jsonb;
+alter table public.slides  add column if not exists review_note text;
+alter table public.slides  add column if not exists reviewed_by uuid;
+alter table public.slides  add column if not exists reviewed_at timestamptz;
+alter table public.banners add column if not exists status text not null default 'approved';
+alter table public.banners add column if not exists review jsonb;
+alter table public.banners add column if not exists review_note text;
+alter table public.banners add column if not exists reviewed_by uuid;
+alter table public.banners add column if not exists reviewed_at timestamptz;
+
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'slides_status_check') then
+    alter table public.slides add constraint slides_status_check check (status in ('approved','pending','review','denied'));
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'banners_status_check') then
+    alter table public.banners add constraint banners_status_check check (status in ('approved','pending','review','denied'));
+  end if;
+end $$;
+create index if not exists slides_status_idx  on public.slides(status);
+create index if not exists banners_status_idx on public.banners(status);
+
+-- Settings that administrators can change (key 'moderation' holds the review rules).
+create table if not exists public.app_settings (
+  key         text primary key,
+  value       jsonb not null default '{}'::jsonb,
+  updated_at  timestamptz not null default now()
+);
+alter table public.app_settings enable row level security;
+drop policy if exists app_settings_select on public.app_settings;
+create policy app_settings_select on public.app_settings for select to authenticated using (true);
+drop policy if exists app_settings_write on public.app_settings;
+create policy app_settings_write on public.app_settings for all to authenticated
+  using (public.is_admin()) with check (public.is_admin());
+grant select, insert, update, delete on public.app_settings to authenticated;
+
+create or replace function public.moderation_on() returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select (value->>'enabled')::boolean from public.app_settings where key = 'moderation'), true)
+$$;
+
+-- Managers and editors can never set or change moderation fields themselves.
+create or replace function public.slides_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null then return new; end if;                       -- Edge Function / SQL editor
+  if public.is_admin() or not public.moderation_on() then
+    if tg_op = 'UPDATE' and new.status is distinct from old.status then
+      new.reviewed_by := auth.uid(); new.reviewed_at := now();
+    end if;
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    new.status := 'pending'; new.review := null; new.review_note := null; new.reviewed_by := null; new.reviewed_at := null;
+  else
+    new.status := old.status; new.review := old.review; new.review_note := old.review_note;
+    new.reviewed_by := old.reviewed_by; new.reviewed_at := old.reviewed_at;
+    if new.content is distinct from old.content or new.type is distinct from old.type then   -- changed what viewers see
+      new.status := 'pending'; new.review := null; new.review_note := null; new.reviewed_by := null; new.reviewed_at := null;
+    end if;
+  end if;
+  return new;
+end $$;
+drop trigger if exists slides_guard_trg on public.slides;
+create trigger slides_guard_trg before insert or update on public.slides
+  for each row execute function public.slides_guard();
+
+create or replace function public.banners_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null then return new; end if;
+  if public.is_admin() or not public.moderation_on() then
+    if tg_op = 'UPDATE' and new.status is distinct from old.status then
+      new.reviewed_by := auth.uid(); new.reviewed_at := now();
+    end if;
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    new.status := 'pending'; new.review := null; new.review_note := null; new.reviewed_by := null; new.reviewed_at := null;
+  else
+    new.status := old.status; new.review := old.review; new.review_note := old.review_note;
+    new.reviewed_by := old.reviewed_by; new.reviewed_at := old.reviewed_at;
+    if new.text is distinct from old.text or new.emergency is distinct from old.emergency then
+      new.status := 'pending'; new.review := null; new.review_note := null; new.reviewed_by := null; new.reviewed_at := null;
+    end if;
+  end if;
+  return new;
+end $$;
+drop trigger if exists banners_guard_trg on public.banners;
+create trigger banners_guard_trg before insert or update on public.banners
+  for each row execute function public.banners_guard();
+
+notify pgrst, 'reload schema';
+
 -- ---------- Invitations ------------------------------------------------
 -- An invitation is matched by email. When that person signs in with a confirmed
 -- email, claim_invitations() gives them the listed properties automatically.
@@ -416,14 +516,14 @@ begin
       from (select id, title, type, content, duration, days, start_time, end_time,
                    recur_type, recur_from, recur_to, sort_order, created_at
               from public.slides
-             where active and (property_id = p.id or property_id is null)
+             where active and status = 'approved' and (property_id = p.id or property_id is null)
                and (starts_at is null or starts_at <= now())
                and (ends_at   is null or ends_at   >= now())) x), '[]'::jsonb),
     'banners', coalesce((
       select jsonb_agg(to_jsonb(b) order by b.created_at)
       from (select id, text, style, position, emergency, recur_type, recur_from, recur_to, created_at
               from public.banners
-             where active and (property_id = p.id or property_id is null)
+             where active and status = 'approved' and (property_id = p.id or property_id is null)
                and (starts_at is null or starts_at <= now())
                and (ends_at   is null or ends_at   >= now())) b), '[]'::jsonb),
     'server_time', now());

@@ -1,0 +1,274 @@
+// Automatic review of posts before they reach the screens.
+//
+//   reviewPost(post, settings, providers)  ->  { verdict, confidence, checks[], reasons[] }
+//
+//   verdict: 'approved' (clear on every check)  |  'denied' (clearly not OK)  |  'review' (unsure: a human decides)
+//
+// Everything here is plain functions with no DOM, so the same code can run in the browser (demo / live preview)
+// and later inside a Supabase Edge Function. The image scanner is a "provider" you plug in:
+//   provider.scanImage(image) -> { labels:{adult,violence,hate,drugs,alcohol,weapons,gambling}, ocr, caption, unsure }
+// In the demo it is simulated; in production it calls an AI vision model.
+
+export const DEFAULT_SETTINGS = {
+  autoApprove: true,      // post immediately when every check is clearly fine
+  autoDeny: true,         // reject clearly bad posts without waiting for an admin
+  threshold: 0.9,         // minimum overall confidence required to auto-approve
+  allowedDomains: [],     // links to these domains are trusted (e.g. your property website)
+  aiRequired: false,      // true: never auto-approve unless the AI reviewer actually read the post
+};
+
+// ---------------------------------------------------------------- helpers
+const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
+const rgb = (c) => { const m = /^#?([0-9a-f]{6})/i.exec(c || ''); if (!m) return null; const n = parseInt(m[1], 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
+const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+const luminance = (c) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+const mix = (a, b, t) => a.map((v, i) => Math.round(v * t + b[i] * (1 - t)));
+export const contrast = (a, b) => { const l1 = luminance(a), l2 = luminance(b); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); };
+
+const LEET = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', '@': 'a', $: 's' };
+const norm = (s) => String(s || '').toLowerCase().replace(/[​-‍﻿]/g, '')
+  .replace(/(?<=[a-z])[013457@$](?=[a-z])/g, (c) => LEET[c])   // only inside words: "sh1t" -> "shit", but "$500" stays.replace(/[^a-z\s]/g, ' ').replace(/(.)\1{2,}/g, '$1$1').replace(/\s+/g, ' ');
+const strip = (s) => String(s || '').replace(/\{[^}]*\}/g, '').replace(/\s+/g, ' ').trim();   // remove {tokens}
+
+const mkCheck = (id, label, status, confidence, detail, items = []) => ({ id, label, status, confidence, detail, items });
+
+// ---------------------------------------------------------------- text rules
+// sev 'fail' = clearly not allowed; 'warn' = a person should look. `cat` groups them in the report.
+const RULES = [
+  { cat: 'Profanity', sev: 'fail', re: /\b(fuck\w*|shit\w*|bitch\w*|asshole\w*|bastard\w*|cunt\w*|motherfuck\w*)\b/, msg: 'Contains strong profanity' },
+  { cat: 'Insults', sev: 'warn', re: /\b(damn\w*|crap\w*|idiots?|stupid|morons?|jerks?|lazy)\b/, msg: 'Rude or insulting tone toward residents' },
+  { cat: 'Threats', sev: 'fail', re: /\b(i|we)(\s?ll| will| am going to| m going to| gonna)\s+(kill|hurt|find you|slash|burn|shoot|beat|destroy)\b|\bslash(ing)?\s+(your\s+)?tires\b|\bkill (you|them|him|her)\b|\bbomb\b/, msg: 'Contains a threat or violent language' },
+  { cat: 'Hate', sev: 'fail', re: /\bgo back to (your|where)\b|\byou people\b/, msg: 'Hostile language aimed at a group of people' },
+  { cat: 'Adult content', sev: 'fail', re: /\b(porn\w*|xxx|nudes?|onlyfans|escorts?|sexy singles|hookups?)\b/, msg: 'Adult or sexual content' },
+  { cat: 'Gambling, drugs, alcohol', sev: 'warn', re: /\b(casino|sportsbook|bet now|cocaine|molly|xanax|weed for sale|cbd|keg|beer pong|open bar|happy hour)\b/, msg: 'Mentions alcohol, drugs or gambling' },
+  { cat: 'Scam', sev: 'fail', re: /\byou (have |ve )?(won|been selected)\b|\bclick (here|the link) to (claim|win|verify)\b|\bwire (money|transfer)\b|\bgift ?cards?\b.*\b(send|buy|text|pay)\b|\b(send|buy|text|pay)\b.*\bgift ?cards?\b|\bdouble your (money|crypto)\b/, msg: 'Looks like a scam or phishing message' },
+  { cat: 'Scam', sev: 'warn', re: /\b(act now|limited time offer|crypto|bitcoin|guaranteed income|work from home)\b/, msg: 'Promotional or financial-offer wording' },
+  { cat: 'Fair housing', sev: 'warn', re: /\b(no kids|no children|adults only|singles only|couples only|perfect for (young )?(professionals|singles|couples)|christians? only|no section 8|able bodied|mature tenants)\b/, msg: 'Wording that could raise a Fair Housing concern. Confirm it is allowed here' },
+  { cat: 'Privacy', sev: 'fail', re: /\b(unit|apt|apartment)\s*#?\d+[a-z]?\b[^.]{0,60}\b(owes?|behind on rent|evict\w*|late on rent|arrest\w*|complain\w*)/, msg: 'Names a specific unit or resident in a negative notice' },
+];
+const RAW_RULES = [   // rules on the raw (un-normalised) text
+  { cat: 'Privacy', sev: 'fail', re: /\b\d{3}-\d{2}-\d{4}\b/, msg: 'Looks like a Social Security number' },
+  { cat: 'Contact info', sev: 'warn', re: /(\(\d{3}\)\s?|\b\d{3}[-. ])\d{3}[-. ]\d{4}\b/, msg: 'Contains a phone number. Confirm it is an official number' },
+  { cat: 'Contact info', sev: 'warn', re: /[\w.+-]+@[\w-]+\.[\w.-]+/, msg: 'Contains an email address. Confirm it is an official address' },
+];
+const URL_RE = /\b((?:https?:\/\/)?(?:[a-z0-9-]+\.)+(?:com|net|org|io|co|us|info|biz|app|dev|link|xyz|ly)\b[^\s]*)/gi;
+const SHORTENERS = /(^|\.)(bit\.ly|tinyurl\.com|t\.co|goo\.gl|ow\.ly|is\.gd|rb\.gy)$/;
+
+const TYPOS = { recieve: 'receive', occured: 'occurred', seperate: 'separate', definately: 'definitely', tommorow: 'tomorrow', untill: 'until', thier: 'their', teh: 'the', wich: 'which', adress: 'address', occurence: 'occurrence', neccessary: 'necessary', maintainance: 'maintenance', apartement: 'apartment', recylcing: 'recycling', enviroment: 'environment', begining: 'beginning', accomodate: 'accommodate' };
+
+// ---------------------------------------------------------------- content gathering
+export function collectText(post) {
+  const parts = [];
+  const d = post.design;
+  if (d && Array.isArray(d.elements)) {
+    for (const e of d.elements) {
+      if (e.type === 'text' && strip(e.text)) parts.push({ src: 'Slide text', text: e.text, upper: !!e.upper });
+      if (e.type === 'qr' && e.url) parts.push({ src: 'QR code link', text: e.url, link: true });
+    }
+  }
+  if (post.title) parts.push({ src: 'Title', text: post.title });
+  if (post.body) parts.push({ src: 'Body', text: post.body });
+  for (const t of post.texts || []) if (strip(t.text)) parts.push({ src: t.src || 'Text', text: t.text });
+  return parts;
+}
+
+// ---------------------------------------------------------------- the checks
+function textSafety(parts, imageText) {
+  const all = [...parts, ...imageText.map((t) => ({ src: 'Text inside image', text: t }))];
+  const hits = [];
+  for (const p of all) {
+    const n = norm(p.text), raw = String(p.text || '');
+    const every = (r, s) => { const seen = new Set(); for (const m of s.matchAll(new RegExp(r.re.source, 'g'))) { const t = m[0].trim(); if (t && !seen.has(t)) { seen.add(t); hits.push({ cat: r.cat, sev: r.sev, msg: r.msg, text: t, src: p.src }); } } };
+    for (const r of RULES) every(r, n);
+    for (const r of RAW_RULES) every(r, raw);
+  }
+  const fail = hits.filter((h) => h.sev === 'fail'), warn = hits.filter((h) => h.sev === 'warn');
+  const used = all.length;
+  if (fail.length) return mkCheck('text', 'Text safety', 'fail', 0.99, `${fail.length} serious problem${fail.length > 1 ? 's' : ''} found in the wording.`, hits);
+  if (warn.length) return mkCheck('text', 'Text safety', 'warn', 0.6, 'Some wording needs a person to confirm it is OK.', hits);
+  return mkCheck('text', 'Text safety', 'pass', used ? 0.96 : 1, used ? `Checked ${used} piece${used > 1 ? 's' : ''} of text: nothing concerning.` : 'No text to check.');
+}
+
+function links(parts, settings) {
+  const found = [];
+  for (const p of parts) {
+    const re = new RegExp(URL_RE.source, 'gi');
+    let m; while ((m = re.exec(p.text))) found.push({ url: m[1], src: p.src });
+    if (p.link && !/^(wifi|tel|mailto|sms|geo):/i.test(p.text) && !found.some((f) => f.url === p.text)) found.push({ url: p.text, src: p.src });
+  }
+  const empty = found.filter((f) => /^https?:\/\/?$/i.test(f.url.trim()));
+  if (empty.length) return mkCheck('links', 'Links & QR codes', 'fail', 0.95, 'A QR code has no destination yet.', [{ cat: 'QR code', sev: 'fail', msg: 'QR code has no web address set', text: 'https://', src: 'QR code link' }]);
+  if (!found.length) return mkCheck('links', 'Links & QR codes', 'pass', 1, 'No links in this post.');
+  const allowed = (settings.allowedDomains || []).map((d) => d.toLowerCase());
+  const items = [], bad = [];
+  for (const f of found) {
+    let host = ''; try { host = new URL(/^https?:/i.test(f.url) ? f.url : 'https://' + f.url).hostname.toLowerCase(); } catch { host = f.url; }
+    const ok = allowed.some((a) => host === a || host.endsWith('.' + a));
+    if (ok) continue;
+    const short = SHORTENERS.test(host);
+    bad.push(host);
+    items.push({ cat: 'Links', sev: 'warn', msg: short ? 'Shortened link hides where it goes' : 'Link goes to a site that is not on your trusted list', text: f.url, src: f.src });
+  }
+  if (!bad.length) return mkCheck('links', 'Links & QR codes', 'pass', 0.98, `${found.length} link${found.length > 1 ? 's' : ''}, all on trusted sites.`);
+  return mkCheck('links', 'Links & QR codes', 'warn', 0.5, 'A person should confirm where these links go.', items);
+}
+
+function wording(parts, post) {
+  const items = [];
+  const body = parts.filter((p) => !p.link);
+  const words = body.map((p) => strip(p.text)).join(' ').split(/\s+/).filter(Boolean);
+  let hardFail = false;
+  for (const p of body) {
+    const t = strip(p.text); if (!t) continue;
+    if (/your text here|lorem ipsum|\btbd\b|\bxx\/xx\b|insert .{1,20} here|\[[^\]]{1,30}\]/i.test(t)) { items.push({ cat: 'Placeholder', sev: 'fail', msg: 'Template text was left unchanged', text: t.slice(0, 40), src: p.src }); hardFail = true; }
+    const letters = t.replace(/\b[AP]M\b/g, '').replace(/[^A-Za-z]/g, '');
+    if (!p.upper && t.split(/\s+/).length >= 5 && letters.length >= 15 && letters.replace(/[^A-Z]/g, '').length / letters.length > 0.7) items.push({ cat: 'Tone', sev: 'warn', msg: 'Whole sentence in capitals reads as shouting', text: t.slice(0, 40), src: p.src });
+    for (const w of t.toLowerCase().match(/[a-z]+/g) || []) if (TYPOS[w]) items.push({ cat: 'Spelling', sev: 'warn', msg: `Spelling: “${w}” should be “${TYPOS[w]}”`, text: w, src: p.src });
+    if (/\bi\b/.test(t)) items.push({ cat: 'Grammar', sev: 'warn', msg: 'Lowercase “i”', text: 'i', src: p.src });
+    const rep = /\b([a-z]{2,})\s+\1\b/i.exec(t); if (rep) items.push({ cat: 'Grammar', sev: 'warn', msg: 'Repeated word', text: rep[0], src: p.src });
+    if (/[!?]{3,}/.test(t)) items.push({ cat: 'Tone', sev: 'warn', msg: 'Too much punctuation!!!', text: (/[!?]{3,}/.exec(t) || [''])[0], src: p.src });
+  }
+  const excl = (body.map((p) => p.text).join(' ').match(/!/g) || []).length;
+  if (excl > 4) items.push({ cat: 'Tone', sev: 'warn', msg: `${excl} exclamation marks. Try fewer`, text: '!', src: 'Slide text' });
+  if (words.length > 75) items.push({ cat: 'Length', sev: 'warn', msg: `${words.length} words is a lot for a TV. Viewers only see a slide for seconds`, text: '', src: 'Slide text' });
+  if (!words.length && !(post.images || []).length) items.push({ cat: 'Empty', sev: 'fail', msg: 'The post has no text or images', text: '', src: 'Post' });
+  const fails = items.filter((i) => i.sev === 'fail');
+  if (fails.length) return Object.assign(mkCheck('wording', 'Wording & spelling', 'fail', 0.95, 'Needs changes before it can go live.', items), { quality: true });
+  if (items.length) return Object.assign(mkCheck('wording', 'Wording & spelling', 'warn', 0.7, `${items.length} small thing${items.length > 1 ? 's' : ''} to tidy up.`, items), { quality: true });
+  return Object.assign(mkCheck('wording', 'Wording & spelling', 'pass', 0.97, 'Clear, correctly spelled and a sensible length.'), { quality: true });
+}
+
+// Estimated background colours behind a text element (worst case across gradient stops / cards behind it).
+function backdrops(d, i) {
+  const e = d.elements[i];
+  if (e.fill && rgb(e.fill)) return [rgb(e.fill)];
+  const cx = e.x + e.w / 2, cy = e.y + e.h / 2;
+  for (let j = i - 1; j >= 0; j--) {
+    const s = d.elements[j];
+    if (s.type !== 'shape' || (s.opacity ?? 1) < 0.5 || !s.fill) continue;
+    if (cx >= s.x && cx <= s.x + s.w && cy >= s.y && cy <= s.y + s.h) return [s.fill, s.fill2].filter(Boolean).map(rgb).filter(Boolean);
+  }
+  const bg = d.bg || {};
+  if (bg.type === 'gradient') return [rgb(bg.c1), rgb(bg.c2)].filter(Boolean);
+  if (bg.type === 'image') { const k = Math.round(128 * (1 - (bg.dim ?? 0.35))); return [[k, k, k]]; }
+  return [rgb(bg.color || '#0f172a')].filter(Boolean);
+}
+
+function design(post) {
+  const d = post.design;
+  if (!d || !Array.isArray(d.elements)) return Object.assign(mkCheck('design', 'Design & readability', 'pass', 1, 'No custom design to check.'), { quality: true });
+  const items = [];
+  const scale = Math.min(d.w, d.h) / 1080;
+  // emoji / decorative symbols (no letters or digits) are pictures, not reading text
+  const texts = d.elements.map((e, i) => ({ e, i })).filter((x) => x.e.type === 'text' && /[A-Za-z0-9]/.test(strip(x.e.text)));
+  for (const { e, i } of texts) {
+    const size = e.size / scale, label = strip(e.text).slice(0, 28);
+    if (size < 24) items.push({ cat: 'Readability', sev: 'fail', msg: `Text is too small to read from across a room (${Math.round(size)}px)`, text: label, src: 'Slide text' });
+    else if (size < 30) items.push({ cat: 'Readability', sev: 'warn', msg: `Text is quite small (${Math.round(size)}px). Larger is safer`, text: label, src: 'Slide text' });
+    const fg = rgb(e.color), bgs = backdrops(d, i);
+    if (fg && bgs.length) {
+      const ratios = bgs.map((b) => contrast(mix(fg, b, e.opacity ?? 1), b));
+      // On a TV, anything from ~36px up counts as "large text" (needs 3:1); smaller text needs 4.5:1.
+      const worst = Math.min(...ratios), large = size >= 36;
+      const need = large ? 3 : 4.5;
+      if (worst < 2.2) items.push({ cat: 'Contrast', sev: 'fail', msg: `Text is nearly invisible against its background (contrast ${worst.toFixed(1)}:1)`, text: label, src: 'Slide text' });
+      else if (worst < need) items.push({ cat: 'Contrast', sev: 'warn', msg: `Low contrast ${worst.toFixed(1)}:1 (aim for ${need}:1 or better)`, text: label, src: 'Slide text' });
+    }
+    // does the text fit its box? (rough estimate: average glyph width ≈ 0.52em, bold ≈ 0.58em)
+    const gw = (e.weight >= 700 ? 0.58 : 0.5) * e.size + (e.ls || 0), avail = Math.max(20, e.w - 2 * (e.pad || 0));
+    const lines = String(e.text).split('\n').reduce((n, ln) => n + Math.max(1, Math.ceil((strip(ln).length * gw) / avail)), 0);
+    const needH = lines * e.size * (e.lh || 1.15), ratio = needH / Math.max(1, e.h - 2 * (e.pad || 0));
+    if (ratio > 1.6) items.push({ cat: 'Layout', sev: 'fail', msg: 'Text spills far outside its box', text: label, src: 'Slide text' });
+    else if (ratio > 1.2) items.push({ cat: 'Layout', sev: 'warn', msg: 'Text may overflow its box', text: label, src: 'Slide text' });
+  }
+  for (const e of d.elements) {
+    const out = e.x + e.w < 20 || e.y + e.h < 20 || e.x > d.w - 20 || e.y > d.h - 20;
+    if (out && (e.type === 'text' ? strip(e.text) : e.type !== 'shape')) items.push({ cat: 'Layout', sev: 'fail', msg: 'An element sits completely off the slide', text: e.type, src: 'Design' });
+  }
+  for (let a = 0; a < texts.length; a++) for (let b = a + 1; b < texts.length; b++) {
+    const A = texts[a].e, B = texts[b].e;
+    const w = Math.min(A.x + A.w, B.x + B.w) - Math.max(A.x, B.x), h = Math.min(A.y + A.h, B.y + B.h) - Math.max(A.y, B.y);
+    if (w > 0 && h > 0 && (w * h) / Math.min(A.w * A.h, B.w * B.h) > 0.45) items.push({ cat: 'Layout', sev: 'warn', msg: 'Two text blocks overlap', text: strip(A.text).slice(0, 20) + ' / ' + strip(B.text).slice(0, 20), src: 'Design' });
+  }
+  if (texts.length > 9) items.push({ cat: 'Clutter', sev: 'warn', msg: `${texts.length} separate text blocks looks busy`, text: '', src: 'Design' });
+  const fails = items.filter((i) => i.sev === 'fail');
+  const q = { quality: true };
+  if (fails.length) return Object.assign(mkCheck('design', 'Design & readability', 'fail', 0.95, 'Hard to read on a TV. Needs changes.', items), q);
+  if (items.length) return Object.assign(mkCheck('design', 'Design & readability', 'warn', 0.7, `${items.length} readability issue${items.length > 1 ? 's' : ''}.`, items), q);
+  return Object.assign(mkCheck('design', 'Design & readability', 'pass', 0.99, 'Good contrast, readable sizes, everything fits.'), q);
+}
+
+const IMG_RULES = [
+  ['adult', 'Adult or sexual content', 0.12, 0.6], ['violence', 'Violence or gore', 0.15, 0.6], ['hate', 'Hateful symbols or imagery', 0.15, 0.5],
+  ['weapons', 'Weapons', 0.2, 0.6], ['drugs', 'Drugs', 0.2, 0.6], ['alcohol', 'Alcohol', 0.3, 0.85], ['gambling', 'Gambling', 0.3, 0.8],
+];
+async function imageSafety(images, provider) {
+  if (!images.length) return { check: mkCheck('image', 'Image safety', 'pass', 1, 'No images in this post.'), ocr: [] };
+  const items = [], ocr = [];
+  let worst = 'pass', conf = 1;
+  for (const img of images) {
+    if (img.kind === 'video') { items.push({ cat: 'Video', sev: 'warn', msg: 'Videos cannot be scanned automatically', text: img.name || 'video', src: 'Video' }); if (worst === 'pass') worst = 'warn'; conf = Math.min(conf, 0.3); continue; }
+    let r; try { r = await provider.scanImage(img); } catch { r = { unsure: true }; }
+    if (!r || r.unsure) { items.push({ cat: 'Image', sev: 'warn', msg: r && r.note ? r.note : 'Could not analyse this image automatically', text: img.name || 'image', src: 'Image' }); if (worst === 'pass') worst = 'warn'; conf = Math.min(conf, 0.4); continue; }
+    if (r.ocr) ocr.push(r.ocr);
+    let mx = 0;
+    for (const [k, label, warnAt, failAt] of IMG_RULES) {
+      const p = (r.labels && r.labels[k]) || 0; mx = Math.max(mx, p);
+      if (p >= failAt) { items.push({ cat: 'Image', sev: 'fail', msg: `${label} detected (${Math.round(p * 100)}% likely)`, text: img.name || 'image', src: 'Image', pct: p }); worst = 'fail'; }
+      else if (p >= warnAt) { items.push({ cat: 'Image', sev: 'warn', msg: `Possible ${label.toLowerCase()} (${Math.round(p * 100)}% likely). Not certain`, text: img.name || 'image', src: 'Image', pct: p }); if (worst !== 'fail') worst = 'warn'; }
+    }
+    conf = Math.min(conf, 1 - mx * 0.5);
+    if (r.caption) items.push({ cat: 'Seen', sev: 'info', msg: r.caption, text: img.name || 'image', src: 'Image' });
+  }
+  const detail = worst === 'fail' ? 'Inappropriate content found in an image.' : worst === 'warn' ? 'Not sure about an image. A person should look.' : `Scanned ${images.length} image${images.length > 1 ? 's' : ''}: nothing concerning.`;
+  return { check: mkCheck('image', 'Image safety', worst, worst === 'pass' ? clamp(conf, 0, 0.98) : worst === 'fail' ? 0.95 : 0.5, detail, items), ocr };
+}
+
+// An AI reads the wording for what word lists miss: tone, sarcasm, veiled threats, discrimination, misleading claims.
+// provider.judge(parts) -> { concern: 0..1, reasons: [{ quote, why }] }  or  { unavailable: true }
+async function aiRead(parts, judge, s) {
+  if (!judge) return null;
+  const text = parts.filter((p) => !p.link && strip(p.text));
+  if (!text.length) return null;
+  let r; try { r = await judge.judge(text); } catch { r = { unavailable: true }; }
+  const label = 'AI reading of tone & context';
+  if (!r || r.unavailable) {
+    if (!s.aiRequired) return null;
+    return mkCheck('ai', label, 'warn', 0.3, 'The AI reviewer was not available, so a person should look.', [{ cat: 'AI', sev: 'warn', msg: 'Automatic AI review was unavailable', text: '', src: 'Post' }]);
+  }
+  const c = clamp(+r.concern || 0, 0, 1);
+  const items = (r.reasons || []).slice(0, 5).map((x) => ({ cat: 'AI', sev: c >= 0.8 ? 'fail' : 'warn', msg: String(x.why || 'Flagged by the AI reviewer').slice(0, 200), text: String(x.quote || '').slice(0, 60), src: 'AI reviewer' }));
+  if (c >= 0.8) return mkCheck('ai', label, 'fail', 0.9, 'The AI reviewer found this inappropriate.', items.length ? items : [{ cat: 'AI', sev: 'fail', msg: 'Flagged as inappropriate', text: '', src: 'AI reviewer' }]);
+  if (c >= 0.35) return mkCheck('ai', label, 'warn', 0.5, 'The AI reviewer is not sure this is appropriate.', items.length ? items : [{ cat: 'AI', sev: 'warn', msg: 'Possibly inappropriate', text: '', src: 'AI reviewer' }]);
+  return mkCheck('ai', label, 'pass', clamp(1 - c * 0.5, 0, 0.98), 'The AI reviewer read it and found nothing concerning.');
+}
+
+// ---------------------------------------------------------------- the whole review
+export async function reviewPost(post, settings = {}, providers = {}) {
+  const s = { ...DEFAULT_SETTINGS, ...settings };
+  const provider = providers.vision || { scanImage: async () => ({ unsure: true }) };
+  const parts = collectText(post);
+  const img = await imageSafety(post.images || [], provider);
+  const checks = [textSafety(parts, img.ocr), img.check, links([...parts, ...img.ocr.map((t) => ({ src: 'Text inside image', text: t }))], s), wording(parts, post), design(post)];
+  const ai = await aiRead([...parts, ...img.ocr.map((t) => ({ src: 'Text inside image', text: t }))], providers.textJudge, s);
+  if (ai) checks.push(ai);
+
+  const fails = checks.filter((c) => c.status === 'fail'), warns = checks.filter((c) => c.status === 'warn');
+  const confidence = Math.min(...checks.map((c) => c.confidence));
+  let verdict, why;
+  if (fails.length) { verdict = s.autoDeny ? 'denied' : 'review'; why = 'Clearly not OK: ' + fails.map((c) => c.label.toLowerCase()).join(', '); }
+  else if (warns.length) { verdict = 'review'; why = 'Not certain: ' + warns.map((c) => c.label.toLowerCase()).join(', '); }
+  else if (confidence >= s.threshold && s.autoApprove) { verdict = 'approved'; why = 'Every check clearly passed'; }
+  else { verdict = 'review'; why = s.autoApprove ? `Passed, but confidence ${Math.round(confidence * 100)}% is below your ${Math.round(s.threshold * 100)}% bar` : 'Auto-approve is switched off'; }
+
+  const onlyQuality = fails.length > 0 && fails.every((c) => c.quality);
+  const reasons = [];
+  for (const c of checks) for (const it of c.items) if (it.sev === 'fail' || it.sev === 'warn') reasons.push({ check: c.label, severity: it.sev, text: it.msg, quote: it.text, src: it.src, cat: it.cat });
+  return { verdict, kind: verdict === 'denied' && onlyQuality ? 'changes' : verdict, why, confidence, checks, reasons, at: Date.now() };
+}
+
+/** Words to highlight in the post text for a given review. */
+export function flaggedTerms(result) {
+  const layout = new Set(['Contrast', 'Readability', 'Layout', 'Clutter', 'Length']);   // these refer to whole blocks, not words
+  return [...new Set(result.reasons.filter((r) => !layout.has(r.cat)).map((r) => r.quote).filter((q) => q && q.length >= 2))];
+}
