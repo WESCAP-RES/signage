@@ -231,7 +231,7 @@ async function aiRead(parts, judge, s) {
   const text = parts.filter((p) => !p.link && strip(p.text));
   if (!text.length) return null;
   let r; try { r = await judge.judge(text); } catch { r = { unavailable: true }; }
-  const label = 'AI reading of tone & context';
+  const label = 'Tone & context';
   if (!r || r.unavailable) {
     if (!s.aiRequired) return null;
     return mkCheck('ai', label, 'warn', 0.3, 'The AI reviewer was not available, so a person should look.', [{ cat: 'AI', sev: 'warn', msg: 'Automatic AI review was unavailable', text: '', src: 'Post' }]);

@@ -237,7 +237,7 @@ async function aiRead(parts, judge, s) {
   const text = parts.filter((p) => !p.link && strip(p.text));
   if (!text.length) return null;
   let r; try { r = await judge.judge(text); } catch { r = { unavailable: true }; }
-  const label = 'AI reading of tone & context';
+  const label = 'Tone & context';
   if (!r || r.unavailable) {
     if (!s.aiRequired) return null;
     return mkCheck('ai', label, 'warn', 0.3, 'The AI reviewer was not available, so a person should look.', [{ cat: 'AI', sev: 'warn', msg: 'Automatic AI review was unavailable', text: '', src: 'Post' }]);
@@ -392,7 +392,7 @@ async function askOpenAI(post, key, fetchFn) {
   let text = null;
   if (txtScores) {
     const hits = OA_TEXT_CATS.map((c) => [c, num(txtScores[c])]).filter(([, p]) => p >= 0.2).sort((a, b) => b[1] - a[1]);
-    text = { concern: hits.length ? hits[0][1] : 0, reasons: hits.slice(0, 4).map(([c, p]) => ({ quote: '', why: `Free scanner: possible ${c.replace('/', ' / ')} (${Math.round(p * 100)}% likely)` })) };
+    text = { concern: hits.length ? hits[0][1] : 0, reasons: hits.slice(0, 4).map(([c, p]) => ({ quote: '', why: `Possible ${c.replace(/[/-]/g, ' ')} in the wording (${Math.round(p * 100)}% likely)` })) };
   }
   return { images, text: text || { concern: 0, reasons: [] } };
 }
@@ -427,8 +427,9 @@ export async function handle(req, deps = {}) {
 
     const { table, id, force } = body;
     if (!['slides', 'banners'].includes(table) || !id) return json({ error: 'Bad request' }, 400);
-    const { data: row } = await sb.from(table).select('*').eq('id', id).maybeSingle();
-    if (!row) return json({ error: 'Post not found' }, 404);
+    const { data: row, error: rowErr } = await sb.from(table).select('*').eq('id', id).maybeSingle();
+    if (rowErr) return json({ error: 'Database error reading the post: ' + rowErr.message }, 500);
+    if (!row) return json({ error: `Post not found (${table} ${String(id).slice(0, 8)}). Check the function has the SUPABASE_SERVICE_ROLE_KEY secret and the database update ran.` }, 404);
     const { data: prof } = await sb.from('profiles').select('is_admin').eq('id', user.id).maybeSingle();
     const isAdmin = !!(prof && prof.is_admin);
     let allowed = isAdmin;

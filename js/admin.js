@@ -267,7 +267,7 @@ async function newProperty() {
 
 // ---------- approval -------------------------------------------------------
 // Posts by non-admins start as 'pending'; the `moderate` Edge Function approves, denies, or sends them to an admin.
-const STATUS = { pending: ['Being checked…', 'warn'], review: ['Waiting for admin approval', 'warn'], denied: ['Not approved', 'bad'] };
+const STATUS = { pending: ['In review…', 'warn'], review: ['Awaiting approval', 'warn'], denied: ['Not approved', 'bad'] };
 const statusChip = (r) => (r.status && r.status !== 'approved' && STATUS[r.status]
   ? `<button class="badge ${STATUS[r.status][1]} chip" data-act="why" data-id="${r.id}" title="Click for details">${STATUS[r.status][0]} ›</button>` : '');
 
@@ -294,22 +294,27 @@ async function submitForReview(table, id) {
     if (error || !data || data.error) throw new Error((data && data.error) || (error && error.message) || 'unavailable');
     if (data.already) { /* nothing changed that needs review */ }
     else toast(data.status === 'approved' ? '✅ Approved and live on your screens'
-      : data.status === 'denied' ? '⛔ Not approved: ' + (data.why || 'open the post to see why')
-      : '🟡 Sent to an administrator for review', data.status === 'denied');
-  } catch (e) { console.warn('review function:', e); toast('Saved. An administrator will review it before it goes live. (' + (e.message || 'review unavailable') + ')'); }
+      : data.status === 'denied' ? '⛔ Your post was not approved. Click its badge for details'
+      : '🟡 Your post is awaiting administrator approval', data.status === 'denied');
+  } catch (e) { console.warn('review function:', e); toast('Saved. An administrator will review it before it goes live.'); }
   if (S.tab === 'slides' || S.tab === 'banners') loadTab();
 }
 
 function showReview(row) {
   const rv = row.review || {};
   const reasons = (rv.reasons || []).map((r) => `<li><span class="dot ${r.severity}"></span><span><b>${esc(r.check)}:</b> ${esc(r.text)}${r.quote ? ` <span class="q">${esc(String(r.quote).slice(0, 50))}</span>` : ''}</span></li>`).join('');
-  const head = { pending: 'This post is being checked.', review: 'This post is waiting for an administrator to approve it. It is not on the screens yet.', denied: 'This post was not approved, so it is not on the screens.', approved: 'This post is live.' }[row.status] || '';
-  const m = openModal('Approval status', `
-    <p><b>${esc(head)}</b></p>
-    ${rv.why ? `<p class="muted">${esc(rv.why)}</p>` : ''}
+  const head = {
+    pending: ['Your post is being reviewed', 'This usually takes a few moments.'],
+    review: ['Your post is awaiting approval', 'An administrator will review it. It will appear on the screens once it is approved.'],
+    denied: ['Your post was not approved', 'It does not meet our community content guidelines. Please review the details below.'],
+    approved: ['Your post is live', ''],
+  }[row.status] || ['', ''];
+  const m = openModal('Post review', `
+    <p style="margin:0 0 4px"><b>${esc(head[0])}</b></p>
+    ${head[1] ? `<p class="muted" style="margin:0 0 8px">${esc(head[1])}</p>` : ''}
     ${row.review_note ? `<div class="info"><b>Note from the administrator:</b> ${esc(row.review_note)}</div>` : ''}
-    ${reasons ? `<ul class="reasons">${reasons}</ul>` : ''}
-    ${row.status === 'denied' || row.status === 'review' ? '<p class="muted small">To fix it, edit the post and save. It will be checked again automatically.</p>' : ''}`,
+    ${row.status === 'denied' && reasons ? `<p class="small" style="margin:10px 0 0"><b>What to change:</b></p><ul class="reasons">${reasons}</ul>` : ''}
+    ${row.status === 'denied' ? '<p class="muted small">To resubmit, edit the post and save. It will be reviewed again automatically.</p>' : ''}`,
   { footer: '<button class="btn primary" data-close>OK</button>' });
   return m;
 }
@@ -520,7 +525,7 @@ function designer(existing) {
       };
       const { error, id } = await saveRow('slides', existing ? row : { ...row, sort_order: max + 10 }, existing);
       if (error) throw error;
-      toast(isAdmin() ? 'Slide saved' : 'Slide saved. Checking it now…'); loadTab(); submitForReview('slides', id);
+      toast(isAdmin() ? 'Slide saved' : 'Slide saved. Submitting for review…'); loadTab(); submitForReview('slides', id);
     },
   });
   if (existing) launch(existing.content); else openTemplateGallery({ property: p, onPick: launch });
@@ -670,7 +675,7 @@ function slideEditor(existing, newType) {
     };
     const { error, id } = await saveRow('slides', existing ? row : { ...row, sort_order: max + 10 }, existing);
     if (error) { e.target.disabled = false; return fail(error); }
-    toast(isAdmin() ? 'Slide saved' : 'Slide saved. Checking it now…'); m.close(); loadTab(); submitForReview('slides', id);
+    toast(isAdmin() ? 'Slide saved' : 'Slide saved. Submitting for review…'); m.close(); loadTab(); submitForReview('slides', id);
   };
 }
 
@@ -727,7 +732,7 @@ function bannerEditor(b, sos = false) {
     e.target.disabled = true;
     const { error, id } = await saveRow('banners', row, b);
     if (error) { e.target.disabled = false; return fail(error); }
-    toast(isAdmin() ? 'Banner saved' : 'Banner saved. Checking it now…'); m.close(); loadTab(); submitForReview('banners', id);
+    toast(isAdmin() ? 'Banner saved' : 'Banner saved. Submitting for review…'); m.close(); loadTab(); submitForReview('banners', id);
   };
 }
 
