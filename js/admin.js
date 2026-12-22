@@ -278,9 +278,13 @@ async function saveRow(table, row, existing) {
 }
 
 // supabase-js hides the body of a failed function call. Dig out the real message.
-async function callModerate(body) {
+async function callModerate(body, retried) {
   const { data, error } = await sb.functions.invoke('moderate', { body });
   if (!error) return { data, error: null };
+  // A 401 usually means the sign-in token had gone stale: refresh it and try once more.
+  if (!retried && error.context && error.context.status === 401) {
+    try { await sb.auth.refreshSession(); return await callModerate(body, true); } catch { /* fall through to the message below */ }
+  }
   let msg = error.message || 'unavailable';
   try { const j = await error.context.json(); msg = (j && (j.error || j.message)) || msg + ' (HTTP ' + error.context.status + ')'; }
   catch { try { msg += ' (HTTP ' + error.context.status + ')'; } catch { /* keep message */ } }
@@ -386,6 +390,15 @@ async function tabReview(main) {
     : '<p class="muted">No decisions yet.</p>'}`;
 
   for (const r of items) if (r._t === 'slides') mountSlide(main.querySelector(`[data-pv="${r.id}"]`), r);
+
+  // Catch-up: posts whose automatic review never ran get checked now (once per post per page load).
+  S.tried = S.tried || new Set();
+  const stuck = items.filter((r) => r.status === 'pending' && !S.tried.has(r.id));
+  if (stuck.length) (async () => {
+    let any = false;
+    for (const r of stuck) { S.tried.add(r.id); const { data } = await callModerate({ table: r._t, id: r.id, force: true }); if (data && data.status) any = true; }
+    if (any && S.tab === 'review' && rid === S.rid) { await refreshReviewCount(); loadTab(); }
+  })();
 
   const decide = async (t, id, status, btn) => {
     const note = btn.closest('[data-card]').querySelector('[data-note]').value.trim() || null;
