@@ -365,7 +365,8 @@ async function tabReview(main) {
         <div><label class="check"><input type="checkbox" name="enabled" ${cfg.enabled ? 'checked' : ''}> Review posts from managers and editors <span class="muted">(off = they go live immediately)</span></label>
           <label class="check"><input type="checkbox" name="autoApprove" ${cfg.autoApprove ? 'checked' : ''}> Auto-approve posts that are clearly fine</label>
           <label class="check"><input type="checkbox" name="autoDeny" ${cfg.autoDeny ? 'checked' : ''}> Auto-deny posts that are clearly not OK</label>
-          <label class="check"><input type="checkbox" name="aiRequired" ${cfg.aiRequired ? 'checked' : ''}> Only auto-approve when the AI reviewer has read the post</label></div>
+          <label class="check"><input type="checkbox" name="aiRequired" ${cfg.aiRequired ? 'checked' : ''}> Only auto-approve when the AI reviewer has read the post</label>
+          <label class="check"><input type="checkbox" name="notifyAdmins" ${cfg.notifyAdmins !== false ? 'checked' : ''}> Email all administrators when a post is waiting for approval</label></div>
         <div><label class="f"><span class="l">Confidence needed to auto-approve: <b id="thv">${Math.round(cfg.threshold * 100)}%</b></span><input type="range" name="threshold" min="50" max="99" value="${Math.round(cfg.threshold * 100)}" style="width:100%"></label>
           <label class="f"><span class="l">Trusted link domains (comma separated)</span><input name="domains" value="${esc((cfg.allowedDomains || []).join(', '))}" placeholder="yourcompany.com, yourproperty.com"></label></div></div>
         <button class="btn primary" type="submit">Save rules</button></form></details></div>
@@ -421,7 +422,7 @@ async function tabReview(main) {
   form.threshold.oninput = () => (document.getElementById('thv').textContent = form.threshold.value + '%');
   form.onsubmit = async (e) => {
     e.preventDefault();
-    const value = { enabled: form.enabled.checked, autoApprove: form.autoApprove.checked, autoDeny: form.autoDeny.checked, aiRequired: form.aiRequired.checked,
+    const value = { enabled: form.enabled.checked, autoApprove: form.autoApprove.checked, autoDeny: form.autoDeny.checked, aiRequired: form.aiRequired.checked, notifyAdmins: form.notifyAdmins.checked,
       threshold: form.threshold.value / 100, allowedDomains: form.domains.value.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean) };
     const { error } = await sb.from('app_settings').upsert({ key: 'moderation', value, updated_at: new Date().toISOString() });
     if (error) return fail(error); toast('Review rules saved');
@@ -435,6 +436,7 @@ async function tabReview(main) {
       el.className = 'info'; el.innerHTML = `✅ Review function connected. Active: ${who}.${data.scanner && !data.ai ? ' It scans photos and wording for explicit, violent or hateful content, but cannot read text inside pictures. Videos and doubtful posts still wait here.' : ''}`;
       if (!('aiRequired' in saved)) form.aiRequired.checked = true;
     }
+    if (data && data.ready) el.innerHTML += '<br>' + (data.email ? '✉ Email alerts to administrators are set up.' : '✉ Email alerts are not set up yet. Add a <b>RESEND_API_KEY</b> secret in Supabase (see README).');
   });
 }
 

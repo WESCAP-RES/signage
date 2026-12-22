@@ -41,6 +41,8 @@ Posts by property managers and editors are checked before they reach the screens
 3. Deploy the function: Supabase → Edge Functions → *Deploy a new function* → name it `moderate` → paste the contents of `supabase/functions/moderate/index.ts` → Deploy. (Leave "Verify JWT" on.)
 4. Open the dashboard → **Review** tab → *Review rules*. It shows whether the function and AI key are connected.
 
+**Email alerts to admins (optional):** when a post lands in the queue, every administrator is emailed. This uses [Resend](https://resend.com) (free tier). Create an account and an API key, then add Supabase secrets `RESEND_API_KEY` and `EMAIL_FROM` (for example `Signage <signage@yourdomain.com>`). To send to people other than the Resend account owner, verify your domain in Resend first. Optional `SITE_URL` sets the link in the email (default: the GitHub Pages dashboard). Turn the emails off in Review → Review rules.
+
 Optional secret `MODERATION_MODEL` changes the AI model (default `claude-haiku-5-5`).
 `supabase/functions/moderate/index.ts` is generated: after editing `js/review.js` or `tools/moderate.handler.js`, run `node tools/build-moderate.mjs` and paste it again.
 Try it without any setup at `/demo/review.html`.

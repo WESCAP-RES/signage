@@ -126,6 +126,34 @@ function combineReviews(a, b) {
   return { images, text: { concern: Math.max(a.text.concern, b.text.concern), reasons: [...a.text.reasons, ...b.text.reasons].slice(0, 6) } };
 }
 
+// Email every administrator when a post lands in the queue. Uses Resend (https://resend.com): secret RESEND_API_KEY.
+// Optional secrets: EMAIL_FROM (e.g. "Signage <signage@yourdomain.com>"), SITE_URL (dashboard address).
+const escHtml = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+async function notifyAdmins(sb, fetchFn, info) {
+  const rkey = env('RESEND_API_KEY');
+  if (!rkey) return { sent: 0, skipped: 'no email service' };
+  const { data: admins } = await sb.from('profiles').select('email').eq('is_admin', true);
+  const to = [...new Set((admins || []).map((a) => a.email).filter(Boolean))];
+  if (!to.length) return { sent: 0, skipped: 'no administrators with an email' };
+  const site = (env('SITE_URL') || 'https://wescap-res.github.io/signage').replace(/\/$/, '');
+  const link = site + '/admin/';
+  const reasons = (info.reasons || []).slice(0, 5).map((r) => `<li><b>${escHtml(r.check)}:</b> ${escHtml(r.text)}${r.quote ? ` <i>"${escHtml(String(r.quote).slice(0, 60))}"</i>` : ''}</li>`).join('');
+  const html = `<div style="font-family:Arial,sans-serif;max-width:560px;color:#0f172a">
+    <h2 style="margin:0 0 8px">A post is waiting for your approval</h2>
+    <p style="margin:0 0 12px;color:#475569"><b>${escHtml(info.author)}</b> submitted <b>${escHtml(info.title)}</b> for <b>${escHtml(info.property)}</b>. It is not on the screens until you approve it.</p>
+    ${info.why ? `<p style="margin:0 0 8px"><b>Why it needs a person:</b> ${escHtml(info.why)}</p>` : ''}
+    ${reasons ? `<ul style="margin:0 0 16px;padding-left:18px">${reasons}</ul>` : ''}
+    <p><a href="${escHtml(link)}" style="background:#2563eb;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;display:inline-block">Open the Review tab</a></p>
+    <p style="color:#94a3b8;font-size:12px">Sign in, then choose Review. You can turn these emails off in Review rules.</p></div>`;
+  const res = await fetchFn('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + rkey, 'content-type': 'application/json' },
+    body: JSON.stringify({ from: env('EMAIL_FROM') || 'Signage <onboarding@resend.dev>', to, subject: `Waiting for approval: ${info.title} (${info.property})`, html }),
+  });
+  if (!res.ok) throw new Error('Email service said ' + res.status);
+  return { sent: to.length };
+}
+
 export async function handle(req, deps = {}) {
   const fetchFn = deps.fetch || fetch;
   const makeClient = deps.createClient || createClient;
@@ -140,7 +168,7 @@ export async function handle(req, deps = {}) {
     const body = await req.json().catch(() => ({}));
     const key = env('ANTHROPIC_API_KEY');
     const oaKey = env('OPENAI_API_KEY');
-    if (body.ping) return json({ ready: true, ai: !!key, scanner: !!oaKey, model: modelName() });
+    if (body.ping) return json({ ready: true, ai: !!key, scanner: !!oaKey, email: !!env('RESEND_API_KEY'), model: modelName() });
 
     const { table, id, force } = body;
     if (!['slides', 'banners'].includes(table) || !id) return json({ error: 'Bad request' }, 400);
@@ -205,7 +233,20 @@ export async function handle(req, deps = {}) {
       ai: !!ai, reviewer, aiError, model: claude ? modelName() : scan ? 'openai-omni-moderation' : null, at: Date.now(),
     };
     await save(status, review);
-    return json({ status, kind: review.kind, why, reasons: review.reasons.slice(0, 6), ai: !!ai });
+    let email = null;
+    if (status === 'review' && !force && settings.notifyAdmins !== false) {
+      try {
+        const [{ data: au }, { data: pr }] = await Promise.all([
+          sb.from('profiles').select('full_name,email').eq('id', row.created_by).maybeSingle(),
+          row.property_id ? sb.from('properties').select('name').eq('id', row.property_id).maybeSingle() : Promise.resolve({ data: null }),
+        ]);
+        email = await notifyAdmins(sb, fetchFn, {
+          author: (au && (au.full_name || au.email)) || 'A team member', property: (pr && pr.name) || 'All properties',
+          title: table === 'banners' ? (row.emergency ? 'an emergency alert' : 'a banner') : (row.title || 'a slide'), why, reasons: review.reasons,
+        });
+      } catch (e) { email = { sent: 0, error: String((e && e.message) || e) }; }
+    }
+    return json({ status, kind: review.kind, why, reasons: review.reasons.slice(0, 6), ai: !!ai, email });
   } catch (e) {
     return json({ error: String((e && e.message) || e) }, 500);
   }
