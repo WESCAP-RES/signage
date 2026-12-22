@@ -277,16 +277,26 @@ async function saveRow(table, row, existing) {
   return { error, id: data && data.id };
 }
 
+// supabase-js hides the body of a failed function call. Dig out the real message.
+async function callModerate(body) {
+  const { data, error } = await sb.functions.invoke('moderate', { body });
+  if (!error) return { data, error: null };
+  let msg = error.message || 'unavailable';
+  try { const j = await error.context.json(); msg = (j && (j.error || j.message)) || msg + ' (HTTP ' + error.context.status + ')'; }
+  catch { try { msg += ' (HTTP ' + error.context.status + ')'; } catch { /* keep message */ } }
+  return { data: null, error: new Error(msg) };
+}
+
 async function submitForReview(table, id) {
   if (isAdmin() || !id) return;          // administrators' posts go live straight away
   try {
-    const { data, error } = await sb.functions.invoke('moderate', { body: { table, id } });
+    const { data, error } = await callModerate({ table, id });
     if (error || !data || data.error) throw new Error((data && data.error) || (error && error.message) || 'unavailable');
     if (data.already) { /* nothing changed that needs review */ }
     else toast(data.status === 'approved' ? '✅ Approved and live on your screens'
       : data.status === 'denied' ? '⛔ Not approved: ' + (data.why || 'open the post to see why')
       : '🟡 Sent to an administrator for review', data.status === 'denied');
-  } catch { toast('Saved. An administrator will review it before it goes live.'); }
+  } catch (e) { console.warn('review function:', e); toast('Saved. An administrator will review it before it goes live. (' + (e.message || 'review unavailable') + ')'); }
   if (S.tab === 'slides' || S.tab === 'banners') loadTab();
 }
 
@@ -382,7 +392,7 @@ async function tabReview(main) {
     deny: (id, b) => decide(b.dataset.t, id, 'denied', b),
     rerun: async (id, b) => {
       b.disabled = true; toast('Re-running the review…');
-      const { data, error } = await sb.functions.invoke('moderate', { body: { table: b.dataset.t, id, force: true } });
+      const { data, error } = await callModerate({ table: b.dataset.t, id, force: true });
       if (error || !data || data.error) { b.disabled = false; throw new Error((data && data.error) || (error && error.message) || 'The review function is not available'); }
       toast('Review finished: ' + data.status); await refreshReviewCount(); loadTab();
     },
@@ -398,9 +408,9 @@ async function tabReview(main) {
     const { error } = await sb.from('app_settings').upsert({ key: 'moderation', value, updated_at: new Date().toISOString() });
     if (error) return fail(error); toast('Review rules saved');
   };
-  sb.functions.invoke('moderate', { body: { ping: true } }).then(({ data, error }) => {
+  callModerate({ ping: true }).then(({ data, error }) => {
     const el = document.getElementById('fnstatus'); if (!el) return;
-    if (error || !data || !data.ready) { el.className = 'err'; el.innerHTML = '❌ The review function is not set up yet. Until it is, every manager post waits here for you. See <b>README → Post approval</b>.'; }
+    if (error || !data || !data.ready) { el.className = 'err'; el.innerHTML = '❌ The review function is not working: <b>' + esc(error ? error.message : 'no answer') + '</b>. Until it is, every manager post waits here for you. See <b>README → Post approval</b>.'; }
     else if (!data.ai && !data.scanner) { el.className = 'info'; el.innerHTML = '✅ Review function connected, running with <b>built-in rules only</b>: clear text-only posts are checked automatically; photos, videos and anything doubtful wait here for you. Add an <b>OPENAI_API_KEY</b> secret (free scanner) or <b>ANTHROPIC_API_KEY</b> in Supabase to scan photos automatically.'; }
     else {
       const who = [data.scanner ? 'free image &amp; text scanner' : '', data.ai ? 'AI reviewer (' + esc(data.model) + ')' : ''].filter(Boolean).join(' + ');
